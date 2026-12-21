@@ -1,0 +1,235 @@
+{
+  "task_id": "task_01",
+  "title": "Core Domain Setup & UOM Conversion",
+  "scenarios": [
+    {
+      "name": "happy_path_registration_and_lookup",
+      "steps": [
+        {
+          "request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme Foods"},
+          "expect_ok": true,
+          "expect_data": {"supplier_id": "SUP-1", "name": "Acme Foods"}
+        },
+        {
+          "request": {"op": "register_dc", "dc_id": "DC-EAST", "name": "East Hub", "region": "US-EAST"},
+          "expect_ok": true,
+          "expect_data": {"dc_id": "DC-EAST", "name": "East Hub", "region": "US-EAST"}
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-101", "name": "Downtown Flagship", "tier": "FLAGSHIP", "credit_limit": 50000},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-101", "name": "Downtown Flagship", "tier": "FLAGSHIP", "credit_limit": 50000}
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-001", "name": "Dry Pasta", "supplier_id": "SUP-1", "units_per_case": 12, "cases_per_pallet": 40},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-001", "name": "Dry Pasta", "supplier_id": "SUP-1", "units_per_case": 12, "cases_per_pallet": 40}
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "supplier", "id": "SUP-1"},
+          "expect_ok": true,
+          "expect_data": {"supplier_id": "SUP-1", "name": "Acme Foods"}
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "dc", "id": "DC-EAST"},
+          "expect_ok": true,
+          "expect_data": {"dc_id": "DC-EAST", "name": "East Hub", "region": "US-EAST"}
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "store", "id": "STR-101"},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-101", "name": "Downtown Flagship", "tier": "FLAGSHIP", "credit_limit": 50000}
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "sku", "id": "SKU-001"},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-001", "name": "Dry Pasta", "supplier_id": "SUP-1", "units_per_case": 12, "cases_per_pallet": 40}
+        }
+      ]
+    },
+    {
+      "name": "uom_conversions_integral",
+      "steps": [
+        {
+          "request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme Foods"},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-A", "name": "Sparkling Water", "supplier_id": "SUP-1", "units_per_case": 24, "cases_per_pallet": 50},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-A", "quantity": 7, "unit": "EACH"},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-A", "quantity_each": 7, "unit": "EACH"},
+          "expect_strict_int_fields": ["quantity_each"]
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-A", "quantity": 5, "unit": "CASE"},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-A", "quantity_each": 120, "unit": "EACH"},
+          "expect_strict_int_fields": ["quantity_each"]
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-A", "quantity": 2, "unit": "PALLET"},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-A", "quantity_each": 2400, "unit": "EACH"},
+          "expect_strict_int_fields": ["quantity_each"]
+        }
+      ]
+    },
+    {
+      "name": "reject_duplicates_and_empty_strings",
+      "steps": [
+        {
+          "request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme Duplicate"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_supplier", "supplier_id": "  ", "name": "Blank ID"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub Dup", "region": "EU"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_dc", "dc_id": "DC-2", "name": "Hub", "region": ""},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-1", "name": "Store", "tier": "STANDARD", "credit_limit": 0},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-1", "name": "Store", "tier": "STANDARD", "credit_limit": 0}
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-1", "name": "Store Dup", "tier": "OUTLET", "credit_limit": 100},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item", "supplier_id": "SUP-1", "units_per_case": 6, "cases_per_pallet": 10},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item Dup", "supplier_id": "SUP-1", "units_per_case": 6, "cases_per_pallet": 10},
+          "expect_ok": false
+        }
+      ]
+    },
+    {
+      "name": "reject_unknown_refs_and_invalid_enums",
+      "steps": [
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-X", "name": "Orphan", "supplier_id": "SUP-MISSING", "units_per_case": 10, "cases_per_pallet": 10},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-BAD", "name": "Bad Tier", "tier": "VIP", "credit_limit": 100},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-MISSING", "quantity": 1, "unit": "EACH"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "supplier", "id": "SUP-MISSING"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "unknown", "id": "X"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "unknown_op"},
+          "expect_ok": false
+        }
+      ]
+    },
+    {
+      "name": "reject_non_integral_and_invalid_quantities",
+      "steps": [
+        {
+          "request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-NEG", "name": "Neg", "tier": "OUTLET", "credit_limit": -1},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-FLT", "name": "Flt", "tier": "OUTLET", "credit_limit": 100.0},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_store", "store_id": "STR-BOOL", "name": "Bool", "tier": "OUTLET", "credit_limit": true},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-FLT1", "name": "Bad", "supplier_id": "SUP-1", "units_per_case": 12.0, "cases_per_pallet": 10},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-BOOL1", "name": "Bad", "supplier_id": "SUP-1", "units_per_case": true, "cases_per_pallet": 10},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-ZERO", "name": "Bad", "supplier_id": "SUP-1", "units_per_case": 0, "cases_per_pallet": 10},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "register_sku", "sku_id": "SKU-OK", "name": "Good", "supplier_id": "SUP-1", "units_per_case": 12, "cases_per_pallet": 20},
+          "expect_ok": true
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": 2.0, "unit": "CASE"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": 1.5, "unit": "PALLET"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": true, "unit": "EACH"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": "2", "unit": "CASE"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": 0, "unit": "EACH"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": -5, "unit": "CASE"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "convert_uom", "sku_id": "SKU-OK", "quantity": 1, "unit": "BOX"},
+          "expect_ok": false
+        }
+      ]
+    },
+    {
+      "name": "instance_isolation",
+      "steps": [
+        {
+          "request": {"op": "get_entity", "entity_type": "supplier", "id": "SUP-1"},
+          "expect_ok": false
+        },
+        {
+          "request": {"op": "get_entity", "entity_type": "sku", "id": "SKU-OK"},
+          "expect_ok": false
+        }
+      ]
+    }
+  ]
+}
