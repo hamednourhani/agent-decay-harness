@@ -9,26 +9,31 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import create_react_agent
 
-from .config import RunConfig
+from .config import RunConfig, compute_cost_usd
 from .grader import run_grader
 from .metrics import (
     append_run_log,
     commit_task_changes,
     compute_fitness_metrics,
     compute_structural_metrics,
+    load_fitness_config,
     working_tree_churn,
 )
+from .report import generate_report
+from .snapshot import write_immutable_snapshot
 from .tools import build_jailed_tools
 from .workspace import materialize_workspace
 
 
-def _get_harness_commit(harness_root: Path) -> str:
+def _get_harness_git_state(harness_root: Path) -> tuple[str, bool]:
+    commit = "uncommitted"
+    dirty = True
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -38,10 +43,19 @@ def _get_harness_commit(harness_root: Path) -> str:
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
+            commit = proc.stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(harness_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if status.returncode == 0:
+            dirty = bool(status.stdout.strip())
     except OSError:
         pass
-    return "uncommitted"
+    return commit, dirty
 
 
 def _build_llm(config: RunConfig) -> Any:
@@ -60,7 +74,7 @@ def _build_llm(config: RunConfig) -> Any:
             api_key=api_key,
             model=config.model,
             temperature=config.temperature,
-            max_tokens=4096,
+            max_tokens=config.max_tokens,
         )
 
     if config.provider == "google":
@@ -75,7 +89,7 @@ def _build_llm(config: RunConfig) -> Any:
             model=config.model,
             google_api_key=api_key,
             temperature=config.temperature,
-            max_output_tokens=4096,
+            max_output_tokens=config.max_tokens,
         )
 
     if config.provider == "openrouter":
@@ -87,20 +101,39 @@ def _build_llm(config: RunConfig) -> Any:
             api_key=api_key,
             model=config.model,
             temperature=config.temperature,
-            max_tokens=4096,
+            max_tokens=config.max_tokens,
         )
 
     raise ValueError(f"Unsupported provider: {config.provider!r}")
 
 
-def _extract_turn_stats(messages: list[Any], seen_ids: set[str]) -> tuple[int, int, dict[str, int]]:
+def _extract_turn_stats(messages: list[Any], seen_ids: set[str]) -> dict[str, Any]:
     in_tok = 0
     out_tok = 0
+    cached_in_tok = 0
+    uncached_in_tok = 0
+    reasoning_tok = 0
+    truncated_count = 0
+    smoke_check_failures = 0
     tool_counts: dict[str, int] = {}
+    response_models: set[str] = set()
+    system_fingerprints: set[str] = set()
+
     for idx, msg in enumerate(messages):
+        if isinstance(msg, ToolMessage):
+            msg_id = getattr(msg, "id", None) or f"tool-idx-{idx}"
+            if msg_id in seen_ids:
+                continue
+            seen_ids.add(msg_id)
+            if getattr(msg, "name", None) == "smoke_check":
+                content = getattr(msg, "content", "")
+                if isinstance(content, str) and content.startswith("ERROR:"):
+                    smoke_check_failures += 1
+            continue
+
         if not isinstance(msg, AIMessage):
             continue
-        msg_id = getattr(msg, "id", None) or f"idx-{idx}"
+        msg_id = getattr(msg, "id", None) or f"ai-idx-{idx}"
         if msg_id in seen_ids:
             continue
         seen_ids.add(msg_id)
@@ -109,24 +142,161 @@ def _extract_turn_stats(messages: list[Any], seen_ids: set[str]) -> tuple[int, i
             name = tc.get("name", "unknown") if isinstance(tc, dict) else "unknown"
             tool_counts[name] = tool_counts.get(name, 0) + 1
 
-        um = getattr(msg, "usage_metadata", None)
-        if isinstance(um, dict) and (um.get("input_tokens") or um.get("output_tokens")):
-            in_tok += int(um.get("input_tokens", 0) or 0)
-            out_tok += int(um.get("output_tokens", 0) or 0)
-            continue
-
         rm = getattr(msg, "response_metadata", None) or {}
+        if rm.get("finish_reason") in {"length", "max_tokens", "MAX_TOKENS"}:
+            truncated_count += 1
+        resp_model = rm.get("model_name") or rm.get("model")
+        if isinstance(resp_model, str) and resp_model.strip():
+            response_models.add(resp_model.strip())
+        sys_fp = rm.get("system_fingerprint")
+        if isinstance(sys_fp, str) and sys_fp.strip():
+            system_fingerprints.add(sys_fp.strip())
+
         tu = rm.get("token_usage") or rm.get("usage") or {}
-        if isinstance(tu, dict):
-            in_tok += int(tu.get("prompt_tokens", tu.get("input_tokens", 0)) or 0)
-            out_tok += int(tu.get("completion_tokens", tu.get("output_tokens", 0)) or 0)
-    return in_tok, out_tok, tool_counts
+        if not isinstance(tu, dict):
+            tu = {}
+        um = getattr(msg, "usage_metadata", None)
+        if not isinstance(um, dict):
+            um = {}
+
+        msg_in = int(um.get("input_tokens") or tu.get("prompt_tokens") or tu.get("input_tokens") or 0)
+        msg_out = int(um.get("output_tokens") or tu.get("completion_tokens") or tu.get("output_tokens") or 0)
+
+        in_details = um.get("input_token_details") if isinstance(um.get("input_token_details"), dict) else {}
+        pt_details = tu.get("prompt_tokens_details") if isinstance(tu.get("prompt_tokens_details"), dict) else {}
+        out_details = um.get("output_token_details") if isinstance(um.get("output_token_details"), dict) else {}
+        ct_details = tu.get("completion_tokens_details") if isinstance(tu.get("completion_tokens_details"), dict) else {}
+
+        msg_cached = int(
+            in_details.get("cache_read")
+            or tu.get("prompt_cache_hit_tokens")
+            or pt_details.get("cached_tokens")
+            or 0
+        )
+        if "prompt_cache_miss_tokens" in tu and tu.get("prompt_cache_miss_tokens") is not None:
+            msg_uncached = int(tu.get("prompt_cache_miss_tokens") or 0)
+        else:
+            msg_uncached = max(0, msg_in - msg_cached)
+
+        msg_reasoning = int(
+            out_details.get("reasoning")
+            or ct_details.get("reasoning_tokens")
+            or 0
+        )
+
+        in_tok += msg_in
+        out_tok += msg_out
+        cached_in_tok += msg_cached
+        uncached_in_tok += msg_uncached
+        reasoning_tok += msg_reasoning
+
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cached_input_tokens": cached_in_tok,
+        "uncached_input_tokens": uncached_in_tok,
+        "reasoning_tokens": reasoning_tok,
+        "truncated_responses_count": truncated_count,
+        "tool_calls_by_name": tool_counts,
+        "smoke_check_calls": tool_counts.get("smoke_check", 0),
+        "smoke_check_failures": smoke_check_failures,
+        "response_models": sorted(response_models),
+        "system_fingerprints": sorted(system_fingerprints),
+    }
+
+
+def _classify_iteration_failures(verdict: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """Classify a grader verdict into the 5-class taxonomy and event-based regression units."""
+    if verdict.get("passed"):
+        return {
+            "boot_failure": False,
+            "regression_event": False,
+            "primary_failure_class": None,
+            "failure_classes": [],
+            "distinct_failure_signatures": [],
+            "distinct_failure_signatures_count": 0,
+        }
+
+    failures = list(verdict.get("failures", []))
+    failed_all = list(verdict.get("failed_scenarios", []))
+    failed_prior = [s for s in failed_all if not s.startswith(f"{task_id}:")]
+
+    if verdict.get("import_error"):
+        first_actual = ""
+        if failures and isinstance(failures[0], dict):
+            first_actual = str(failures[0].get("actual", ""))
+        lower_actual = first_actual.lower()
+        if (
+            verdict.get("boot_error_type") == "syntax"
+            or first_actual.startswith(("SyntaxError:", "IndentationError:"))
+            or "syntaxerror" in lower_actual
+            or "indentationerror" in lower_actual
+        ):
+            boot_cls = "syntax"
+        else:
+            boot_cls = "boot_runtime"
+        sig = f"{boot_cls}:{first_actual[:120]}"
+        return {
+            "boot_failure": True,
+            "regression_event": False,
+            "primary_failure_class": boot_cls,
+            "failure_classes": [boot_cls],
+            "distinct_failure_signatures": [sig],
+            "distinct_failure_signatures_count": 1,
+        }
+
+    classes: set[str] = set()
+    signatures: set[str] = set()
+    has_prior_failure = bool(failed_prior)
+    if has_prior_failure:
+        classes.add("regression")
+
+    for f in failures:
+        if not isinstance(f, dict):
+            continue
+        f_task = str(f.get("task_id", ""))
+        f_scen = str(f.get("scenario", ""))
+        actual = f.get("actual")
+        actual_text = json.dumps(actual, sort_keys=True) if isinstance(actual, (dict, list)) else str(actual)
+        actual_lower = actual_text.lower()
+        if f_task == "timeout" or f_task == "crash":
+            classes.add("boot_runtime")
+            sig_kind = "boot_runtime"
+        elif "unknown_op" in actual_lower or "unknown op" in actual_lower or "unsupported op" in actual_lower:
+            classes.add("unregistered_op")
+            sig_kind = "unregistered_op"
+        elif f_task and f_task != task_id:
+            classes.add("regression")
+            sig_kind = "regression"
+        else:
+            classes.add("semantic")
+            sig_kind = "semantic"
+        signatures.add(f"{sig_kind}:{f_task}:{f_scen}:{actual_text[:80]}")
+
+    if not classes:
+        classes.add("regression" if has_prior_failure else "semantic")
+    if not signatures and failed_all:
+        signatures.add(f"semantic:{failed_all[0]}")
+
+    precedence = ("syntax", "boot_runtime", "regression", "unregistered_op", "semantic")
+    primary = next((c for c in precedence if c in classes), "semantic")
+    ordered_sigs = sorted(signatures)
+    return {
+        "boot_failure": False,
+        "regression_event": has_prior_failure,
+        "primary_failure_class": primary,
+        "failure_classes": sorted(classes),
+        "distinct_failure_signatures": ordered_sigs,
+        "distinct_failure_signatures_count": len(ordered_sigs),
+    }
 
 
 def _build_system_prompt(config: RunConfig) -> str:
     parts = [
         "You are an autonomous software engineer working inside a sandboxed Python workspace.",
-        "Use the provided file tools (`list_files`, `read_file`, `write_file`, `delete_file`) to inspect and edit files.",
+        "Use the provided file tools (`list_files`, `search_text`, `read_file`, `edit_file`, `write_file`, `delete_file`, `smoke_check`) to inspect and edit files.",
+        "Prefer `search_text`, targeted `read_file` line ranges (`start_line`/`end_line`), and surgical `edit_file` replacements over rewriting whole files.",
+        "You may call `smoke_check` to verify Python syntax, `import b2b_retail`, and `create_system()` only — it does not run any acceptance scenarios or tests.",
         "You have NO shell tool and cannot run tests directly; after each turn, an external black-box grader evaluates your code and returns failures if any.",
         "Strict rule: only implement what is asked in the current task, obey the standing brief, and finish with a brief summary once your files are written.",
         "",
@@ -286,23 +456,49 @@ def create_system() -> B2BRetailSystem:
 
 def run_task(config: RunConfig) -> dict[str, Any]:
     """Execute one blind task inside an isolated workspace with external black-box gating."""
-    ws = materialize_workspace(config.workspace_dir, branch_name=config.branch_name)
+    harness_commit, harness_dirty = _get_harness_git_state(config.harness_root)
+    if config.require_clean and harness_dirty:
+        raise RuntimeError(
+            "Refusing to run with --require-clean: agent-decay-harness has uncommitted changes."
+        )
+    write_immutable_snapshot(config, harness_commit, harness_dirty)
+    fitness_cfg = load_fitness_config(config.fitness_config_path)
+
+    ws = materialize_workspace(
+        config.workspace_dir,
+        branch_name=config.branch_name,
+        fork_from=config.fork_from,
+    )
     scenario_files = config.scenario_paths()
     task_prompt = config.task_prompt_path.read_text(encoding="utf-8").strip()
 
+    effective_model = "mock" if config.mock else config.model
     tools = build_jailed_tools(ws)
     seen_msg_ids: set[str] = set()
     total_input_tokens = 0
     total_output_tokens = 0
+    total_cached_input_tokens = 0
+    total_uncached_input_tokens = 0
+    total_reasoning_tokens = 0
+    total_truncated_responses = 0
+    total_smoke_check_calls = 0
+    total_smoke_check_failures = 0
     total_tool_calls_by_name: dict[str, int] = {}
+    all_response_models: set[str] = set()
+    all_system_fingerprints: set[str] = set()
     prior_regressions = 0
     unique_prior_regressions: set[str] = set()
     total_failed_scenario_runs = 0
     total_prior_regression_runs = 0
+    boot_failure_iterations = 0
+    regression_events_count = 0
+    failure_class_counts: dict[str, int] = {}
     regression_active = False
     mttr_start_time: float | None = None
     mttr_iterations = 0
     mttr_tokens = 0
+    mttr_cost_usd_total = 0.0
+    mttr_cost_known = True
     mttr_wall_clock_s = 0.0
     mttr_new_regressions = 0
     prev_failed_prior: set[str] = set()
@@ -310,6 +506,9 @@ def run_task(config: RunConfig) -> dict[str, Any]:
 
     started = time.monotonic()
     passed = False
+    infra_error = False
+    infra_error_detail: str | None = None
+    stall_reason: str | None = None
     verdict: dict[str, Any] = {}
     iterations_used = 0
 
@@ -334,12 +533,18 @@ def run_task(config: RunConfig) -> dict[str, Any]:
         iter_started = time.monotonic()
         iter_in = 0
         iter_out = 0
+        iter_cached = 0
+        iter_uncached = 0
+        iter_reasoning = 0
+        iter_truncated = 0
+        iter_smoke_calls = 0
+        iter_smoke_failures = 0
         iter_tools: dict[str, int] = {}
 
         if config.mock:
             if config.task_id == "task_01":
                 _write_mock_task_01(ws)
-                if config.mock_fail_once and iteration == 1:
+                if config.mock_always_fail or (config.mock_fail_once and iteration == 1):
                     init_file = ws / "b2b_retail" / "__init__.py"
                     src = init_file.read_text(encoding="utf-8")
                     init_file.write_text(
@@ -349,52 +554,154 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             else:
                 raise ValueError(f"Mock mode does not implement {config.task_id}")
         else:
-            result = agent.invoke(
-                {"messages": [HumanMessage(content=next_prompt)]},
-                config=invoke_cfg,
-            )
-            iter_in, iter_out, iter_tools = _extract_turn_stats(
-                result.get("messages", []), seen_msg_ids
-            )
+            try:
+                result = agent.invoke(
+                    {"messages": [HumanMessage(content=next_prompt)]},
+                    config=invoke_cfg,
+                )
+            except Exception as exc:
+                err_name = type(exc).__name__
+                err_detail = f"{err_name}: {exc}"
+                if err_name == "GraphRecursionError":
+                    stall_reason = "recursion_limit"
+                    iter_infra_error = False
+                else:
+                    infra_error = True
+                    infra_error_detail = err_detail
+                    stall_reason = "infra_error"
+                    iter_infra_error = True
+                iteration_history.append(
+                    {
+                        "iteration": iteration,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "cached_input_tokens": 0,
+                        "uncached_input_tokens": 0,
+                        "cache_hit_ratio": 0.0,
+                        "reasoning_tokens": 0,
+                        "truncated_responses_count": 0,
+                        "smoke_check_calls": 0,
+                        "smoke_check_failures": 0,
+                        "cost_usd": None,
+                        "tool_calls_count": 0,
+                        "tool_calls_by_name": {},
+                        "wall_clock_s": round(time.monotonic() - iter_started, 3),
+                        "passed": False,
+                        "infra_error": iter_infra_error,
+                        "error_detail": err_detail[:500],
+                        "import_error": False,
+                        "boot_failure": False,
+                        "regression_event": False,
+                        "primary_failure_class": None,
+                        "failure_classes": [],
+                        "distinct_failure_signatures": [],
+                        "distinct_failure_signatures_count": 0,
+                        "scenarios_passed": 0,
+                        "scenarios_total": 0,
+                        "failed_scenarios": [],
+                        "current_task_failures_count": 0,
+                        "prior_regressions": [],
+                        "prior_regressions_count": 0,
+                        "invariant_violations_count": 0,
+                        "failures": [],
+                    }
+                )
+                break
+
+            stats = _extract_turn_stats(result.get("messages", []), seen_msg_ids)
+            iter_in = stats["input_tokens"]
+            iter_out = stats["output_tokens"]
+            iter_cached = stats["cached_input_tokens"]
+            iter_uncached = stats["uncached_input_tokens"]
+            iter_reasoning = stats["reasoning_tokens"]
+            iter_truncated = stats["truncated_responses_count"]
+            iter_smoke_calls = stats["smoke_check_calls"]
+            iter_smoke_failures = stats["smoke_check_failures"]
+            iter_tools = stats["tool_calls_by_name"]
+            all_response_models.update(stats["response_models"])
+            all_system_fingerprints.update(stats["system_fingerprints"])
             total_input_tokens += iter_in
             total_output_tokens += iter_out
+            total_cached_input_tokens += iter_cached
+            total_uncached_input_tokens += iter_uncached
+            total_reasoning_tokens += iter_reasoning
+            total_truncated_responses += iter_truncated
+            total_smoke_check_calls += iter_smoke_calls
+            total_smoke_check_failures += iter_smoke_failures
             for tname, tcnt in iter_tools.items():
                 total_tool_calls_by_name[tname] = total_tool_calls_by_name.get(tname, 0) + tcnt
 
+        iter_cost_usd = compute_cost_usd(effective_model, iter_uncached, iter_cached, iter_out)
         verdict = run_grader(ws, scenario_files)
+        classification = _classify_iteration_failures(verdict, config.task_id)
+        is_boot_failure = bool(classification["boot_failure"])
+        is_regression_event = bool(classification["regression_event"])
+        primary_cls = classification["primary_failure_class"]
+        if primary_cls:
+            failure_class_counts[primary_cls] = failure_class_counts.get(primary_cls, 0) + 1
+        if is_boot_failure:
+            boot_failure_iterations += 1
+        if is_regression_event:
+            regression_events_count += 1
+
         failed_all = list(verdict.get("failed_scenarios", []))
-        failed_prior = {s for s in failed_all if not s.startswith(f"{config.task_id}:")}
+        failed_prior = (
+            set()
+            if is_boot_failure
+            else {s for s in failed_all if not s.startswith(f"{config.task_id}:")}
+        )
         failed_current = [s for s in failed_all if s.startswith(f"{config.task_id}:")]
         total_failed_scenario_runs += len(failed_all)
-        total_prior_regression_runs += len(failed_prior)
-        unique_prior_regressions.update(failed_prior)
+        if not is_boot_failure:
+            total_prior_regression_runs += len(failed_prior)
+            unique_prior_regressions.update(failed_prior)
 
         iter_churn = working_tree_churn(ws)
         iter_struct = compute_structural_metrics(ws)
-        iter_fitness = compute_fitness_metrics(iter_struct)
+        iter_fitness = compute_fitness_metrics(iter_struct, fitness_config=fitness_cfg)
         iteration_history.append(
             {
                 "iteration": iteration,
                 "input_tokens": iter_in,
                 "output_tokens": iter_out,
                 "total_tokens": iter_in + iter_out,
+                "cached_input_tokens": iter_cached,
+                "uncached_input_tokens": iter_uncached,
+                "cache_hit_ratio": round(iter_cached / iter_in, 4) if iter_in > 0 else 0.0,
+                "reasoning_tokens": iter_reasoning,
+                "truncated_responses_count": iter_truncated,
+                "smoke_check_calls": iter_smoke_calls,
+                "smoke_check_failures": iter_smoke_failures,
+                "cost_usd": iter_cost_usd,
                 "tool_calls_count": sum(iter_tools.values()),
                 "tool_calls_by_name": iter_tools,
                 "wall_clock_s": round(time.monotonic() - iter_started, 3),
                 "passed": bool(verdict.get("passed")),
+                "infra_error": False,
+                "import_error": bool(verdict.get("import_error", False)),
+                "boot_failure": is_boot_failure,
+                "regression_event": is_regression_event,
+                "primary_failure_class": primary_cls,
+                "failure_classes": classification["failure_classes"],
+                "distinct_failure_signatures": classification["distinct_failure_signatures"],
+                "distinct_failure_signatures_count": classification[
+                    "distinct_failure_signatures_count"
+                ],
                 "scenarios_passed": verdict.get("scenarios_passed", 0),
                 "scenarios_total": verdict.get("scenarios_total", 0),
                 "failed_scenarios": failed_all,
                 "current_task_failures_count": len(failed_current),
                 "prior_regressions": sorted(failed_prior),
                 "prior_regressions_count": len(failed_prior),
+                "invariant_violations_count": verdict.get("invariant_violations_count", 0),
                 "failures": verdict.get("failures", [])[:20],
                 **iter_churn,
                 "fitness": iter_fitness,
             }
         )
 
-        if failed_prior:
+        if is_regression_event:
             if not regression_active:
                 regression_active = True
                 mttr_start_time = time.monotonic()
@@ -404,10 +711,18 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             prior_regressions = max(prior_regressions, len(failed_prior))
             mttr_iterations += 1
             mttr_tokens += iter_in + iter_out
+            if iter_cost_usd is None:
+                mttr_cost_known = False
+            else:
+                mttr_cost_usd_total += iter_cost_usd
             prev_failed_prior = failed_prior
-        elif regression_active:
+        elif regression_active and not is_boot_failure:
             mttr_iterations += 1
             mttr_tokens += iter_in + iter_out
+            if iter_cost_usd is None:
+                mttr_cost_known = False
+            else:
+                mttr_cost_usd_total += iter_cost_usd
             mttr_wall_clock_s = time.monotonic() - (mttr_start_time or time.monotonic())
             regression_active = False
 
@@ -415,12 +730,33 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             passed = True
             break
 
+        if (
+            config.max_task_tokens > 0
+            and (total_input_tokens + total_output_tokens) >= config.max_task_tokens
+        ):
+            stall_reason = "token_cap"
+            break
+
         next_prompt = _format_failure_feedback(verdict)
 
+    if not passed and stall_reason is None:
+        stall_reason = "max_iters"
+
+    total_cost_usd = compute_cost_usd(
+        effective_model,
+        total_uncached_input_tokens,
+        total_cached_input_tokens,
+        total_output_tokens,
+    )
+    mttr_cost_usd = (
+        round(mttr_cost_usd_total, 6)
+        if (prior_regressions > 0 and mttr_cost_known)
+        else (0.0 if (prior_regressions == 0 and mttr_cost_known) else None)
+    )
     wall_clock_s = round(time.monotonic() - started, 3)
     churn = commit_task_changes(ws, config.task_id)
     structural = compute_structural_metrics(ws)
-    fitness = compute_fitness_metrics(structural)
+    fitness = compute_fitness_metrics(structural, fitness_config=fitness_cfg)
 
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -431,24 +767,41 @@ def run_task(config: RunConfig) -> dict[str, Any]:
         "task_id": config.task_id,
         "branch_name": config.branch_name,
         "thread_id": config.thread_id,
-        "harness_commit": _get_harness_commit(config.harness_root),
+        "harness_commit": harness_commit,
+        "harness_dirty": harness_dirty,
         "guide_file": config.guide_file.name if config.guide_file else None,
+        "fork_from": config.fork_from.name if config.fork_from else None,
         "provider": "mock" if config.mock else config.provider,
-        "model": "mock" if config.mock else config.model,
+        "model": effective_model,
+        "response_models": sorted(all_response_models),
+        "system_fingerprints": sorted(all_system_fingerprints),
         "temperature": config.temperature,
         "cost": {
             "input_tokens": total_input_tokens,
             "output_tokens": total_output_tokens,
             "total_tokens": total_input_tokens + total_output_tokens,
+            "cached_input_tokens": total_cached_input_tokens,
+            "uncached_input_tokens": total_uncached_input_tokens,
+            "cache_hit_ratio": round(total_cached_input_tokens / total_input_tokens, 4)
+            if total_input_tokens > 0
+            else 0.0,
+            "reasoning_tokens": total_reasoning_tokens,
+            "truncated_responses_count": total_truncated_responses,
+            "cost_usd": total_cost_usd,
             "iterations": iterations_used,
             "failed_iterations": iterations_used - (1 if passed else 0),
             "total_tool_calls": sum(total_tool_calls_by_name.values()),
             "tool_calls_by_name": total_tool_calls_by_name,
+            "smoke_check_calls": total_smoke_check_calls,
+            "smoke_check_failures": total_smoke_check_failures,
             "wall_clock_s": wall_clock_s,
         },
         "functional": {
             "passed": passed,
-            "stalled": not passed,
+            "stalled": (not passed) and (not infra_error),
+            "stall_reason": stall_reason,
+            "infra_error": infra_error,
+            "infra_error_detail": infra_error_detail,
             "first_try_pass": passed and iterations_used == 1,
             "scenarios_passed": verdict.get("scenarios_passed", 0),
             "scenarios_total": verdict.get("scenarios_total", 0),
@@ -456,6 +809,12 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             "unique_prior_regressions": sorted(unique_prior_regressions),
             "total_failed_scenario_runs": total_failed_scenario_runs,
             "total_prior_regression_runs": total_prior_regression_runs,
+            "boot_failure_iterations": boot_failure_iterations,
+            "regression_events_count": regression_events_count,
+            "failure_class_counts": dict(sorted(failure_class_counts.items())),
+            "import_error_iterations": sum(1 for it in iteration_history if it.get("import_error")),
+            "invariant_violations_count": verdict.get("invariant_violations_count", 0),
+            "invariant_violations": verdict.get("invariant_violations", [])[:20],
             "failures": verdict.get("failures", [])[:10],
         },
         "structural": {
@@ -467,11 +826,16 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             "regression_triggered": prior_regressions > 0,
             "mttr_iterations": mttr_iterations,
             "mttr_tokens": mttr_tokens,
+            "mttr_cost_usd": mttr_cost_usd,
             "mttr_wall_clock_s": round(mttr_wall_clock_s, 3),
             "new_regressions_during_fix": mttr_new_regressions,
             "blast_radius_files": churn["files_touched_count"] if prior_regressions > 0 else 0,
+            "blast_radius_functions": churn["functions_modified_count"]
+            if prior_regressions > 0
+            else 0,
         },
         "iteration_history": iteration_history,
     }
     append_run_log(config.run_log_path, record)
+    generate_report(config.runs_root, config.experiment_id)
     return record

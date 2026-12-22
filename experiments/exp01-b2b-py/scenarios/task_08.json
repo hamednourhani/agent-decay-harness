@@ -1,0 +1,24 @@
+{
+  "task_id": "task_08",
+  "title": "Order Splitting & Backorders",
+  "scenarios": [
+    {
+      "name": "split_po_partial_full_and_zero_stock",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Flour", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-SPLIT", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-SPLIT", "store_id": "STR-1", "dc_id": "DC-1", "status": "SPLIT", "total_cost": 300, "children": ["PO-SPLIT-A", "PO-SPLIT-B"], "lines": [{"sku_id": "SKU-1", "quantity_each": 50}]}},
+        {"request": {"op": "get_po", "po_id": "PO-SPLIT-A"}, "expect_ok": true, "expect_data": {"po_id": "PO-SPLIT-A", "store_id": "STR-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 300, "lines": [{"sku_id": "SKU-1", "quantity_each": 30}]}},
+        {"request": {"op": "get_po", "po_id": "PO-SPLIT-B"}, "expect_ok": true, "expect_data": {"po_id": "PO-SPLIT-B", "store_id": "STR-1", "dc_id": "DC-1", "status": "BACKORDERED", "total_cost": 200, "lines": [{"sku_id": "SKU-1", "quantity_each": 20}]}},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EVT-A", "idempotency_key": "KEY-A", "po_id": "PO-SPLIT-A", "shipment_id": "SHP-A"}, "expect_ok": true, "expect_data": {"event_id": "EVT-A", "idempotency_key": "KEY-A", "po_id": "PO-SPLIT-A", "shipment_id": "SHP-A", "dc_id": "DC-1", "status": "DISPATCHED", "total_dispatched_each": 30}},
+        {"request": {"op": "submit_po", "po_id": "PO-ZERO", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-ZERO", "store_id": "STR-1", "dc_id": "DC-1", "status": "BACKORDERED", "total_cost": 0, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT", "sku_id": "SKU-1", "quantity_each": 30}}
+      ]
+    }
+  ]
+}

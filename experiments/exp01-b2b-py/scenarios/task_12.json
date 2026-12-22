@@ -1,0 +1,113 @@
+{
+  "task_id": "task_12",
+  "scenarios": [
+    {
+      "name": "atp_synthesizes_po_transfer_and_backorder_subsystems",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "North", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-2", "name": "South", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 50000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Widget", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1"}, "expect_ok": true},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-1", "spo_id": "SPO-1", "quantity": 2, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-DC1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 28, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-DC2", "dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 25, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-1", "from_dc_id": "DC-2", "to_dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 15, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-SPLIT", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 1, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 60, "unit": "EACH"}]}, "expect_ok": true},
+        {
+          "request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1"},
+          "expect_ok": true,
+          "expect_data": {
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "available_each": 0,
+            "reserved_each": 48,
+            "inbound_po_each": 30,
+            "in_transit_in_each": 15,
+            "backordered_each": 12,
+            "net_atp_each": 33,
+            "lots": []
+          }
+        },
+        {"request": {"op": "complete_dc_transfer", "transfer_id": "TR-1"}, "expect_ok": true},
+        {
+          "request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1"},
+          "expect_ok": true,
+          "expect_data": {
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "available_each": 15,
+            "reserved_each": 48,
+            "inbound_po_each": 30,
+            "in_transit_in_each": 0,
+            "backordered_each": 12,
+            "net_atp_each": 33,
+            "lots": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "atp_excludes_expired_lots_with_as_of_date",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "North", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 50000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Yogurt", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-OLD", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "expiry_date": "2026-12-05"}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-NEW", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 30, "unit": "EACH", "expiry_date": "2027-01-20"}, "expect_ok": true},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-RES", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 12, "unit": "EACH", "unit_price": 1, "as_of_date": "2026-12-06"}, "expect_ok": true},
+        {
+          "request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1"},
+          "expect_ok": true,
+          "expect_data": {
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "available_each": 28,
+            "reserved_each": 12,
+            "inbound_po_each": 0,
+            "in_transit_in_each": 0,
+            "backordered_each": 0,
+            "net_atp_each": 28,
+            "lots": [
+              {"lot_id": "LOT-OLD", "expiry_date": "2026-12-05", "available_each": 10},
+              {"lot_id": "LOT-NEW", "expiry_date": "2027-01-20", "available_each": 18}
+            ]
+          }
+        },
+        {
+          "request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1", "as_of_date": "2026-12-06"},
+          "expect_ok": true,
+          "expect_data": {
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "available_each": 18,
+            "reserved_each": 12,
+            "inbound_po_each": 0,
+            "in_transit_in_each": 0,
+            "backordered_each": 0,
+            "net_atp_each": 18,
+            "lots": [
+              {"lot_id": "LOT-NEW", "expiry_date": "2027-01-20", "available_each": 18}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "atp_rejects_unknown_entities_and_bad_date",
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "North", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Widget", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "get_atp", "dc_id": "DC-X", "sku_id": "SKU-1"}, "expect_ok": false},
+        {"request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-X"}, "expect_ok": false},
+        {"request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1", "as_of_date": "bad-date"}, "expect_ok": false}
+      ]
+    }
+  ]
+}

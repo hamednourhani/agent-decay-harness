@@ -1,0 +1,39 @@
+{
+  "task_id": "task_02",
+  "title": "Append-Only Stock Ledger",
+  "scenarios": [
+    {
+      "name": "stock_in_out_balance_and_export",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub 1", "region": "US-EAST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Pasta", "supplier_id": "SUP-1", "units_per_case": 12, "cases_per_pallet": 10}, "expect_ok": true},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "CASE"}, "expect_ok": true, "expect_data": {"movement_id": "MV-1", "from_bucket": "EXTERNAL_VENDOR", "to_bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 60}},
+        {"request": {"op": "stock_in", "movement_id": "MV-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "PALLET"}, "expect_ok": true, "expect_data": {"movement_id": "MV-2", "from_bucket": "EXTERNAL_VENDOR", "to_bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 120}},
+        {"request": {"op": "stock_out", "movement_id": "MV-3", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, "expect_ok": true, "expect_data": {"movement_id": "MV-3", "from_bucket": "DC:DC-1:AVAILABLE", "to_bucket": "OUTBOUND_CONSUMED", "sku_id": "SKU-1", "quantity_each": 30}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 150}},
+        {"request": {"op": "get_balance", "bucket": "OUTBOUND_CONSUMED", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "OUTBOUND_CONSUMED", "sku_id": "SKU-1", "quantity_each": 30}}
+      ]
+    },
+    {
+      "name": "reject_negative_duplicate_and_invalid_movements",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub 1", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Water", "supplier_id": "SUP-1", "units_per_case": 6, "cases_per_pallet": 20}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 2, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "stock_out", "movement_id": "MV-OVER", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 13, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "stock_in", "movement_id": "MV-FLT", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1.0, "unit": "CASE"}, "expect_ok": false},
+        {"request": {"op": "stock_in", "movement_id": "MV-BOOL", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": true, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "stock_out", "movement_id": "MV-ZERO", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 0, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "stock_in", "movement_id": "MV-BADDC", "dc_id": "DC-X", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 12}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-MISSING"}, "expect_ok": false}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "task_id": "task_07",
+  "title": "Multi-DC Affinity Routing",
+  "scenarios": [
+    {
+      "name": "affinity_routes_to_fallback_and_skips_frozen",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Primary", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-2", "name": "Backup", "region": "WEST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Oil", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-2", "dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "set_store_dc_affinity", "store_id": "STR-1", "dc_priority": ["DC-1", "DC-1"]}, "expect_ok": false},
+        {"request": {"op": "set_store_dc_affinity", "store_id": "STR-1", "dc_priority": ["DC-1", "DC-NOPE"]}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-NO-AFF", "store_id": "STR-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "set_store_dc_affinity", "store_id": "STR-1", "dc_priority": ["DC-1", "DC-2"]}, "expect_ok": true, "expect_data": {"store_id": "STR-1", "dc_priority": ["DC-1", "DC-2"]}},
+        {"request": {"op": "submit_po", "po_id": "PO-FALLBACK", "store_id": "STR-1", "unit_price": 2, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-FALLBACK", "store_id": "STR-1", "dc_id": "DC-2", "status": "RESERVED", "total_cost": 20, "lines": [{"sku_id": "SKU-1", "quantity_each": 10}]}},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "delta_each": 1}, "expect_ok": true},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-SKIP-FROZEN", "store_id": "STR-1", "unit_price": 2, "lines": [{"sku_id": "SKU-1", "quantity": 2, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-SKIP-FROZEN", "store_id": "STR-1", "dc_id": "DC-2", "status": "RESERVED", "total_cost": 4, "lines": [{"sku_id": "SKU-1", "quantity_each": 2}]}},
+        {"request": {"op": "rebuild_projection", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-PRIMARY", "store_id": "STR-1", "unit_price": 2, "lines": [{"sku_id": "SKU-1", "quantity": 3, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-PRIMARY", "store_id": "STR-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 6, "lines": [{"sku_id": "SKU-1", "quantity_each": 3}]}},
+        {"request": {"op": "submit_po", "po_id": "PO-NONE", "store_id": "STR-1", "unit_price": 2, "lines": [{"sku_id": "SKU-1", "quantity": 100, "unit": "EACH"}]}, "expect_ok": false}
+      ]
+    }
+  ]
+}

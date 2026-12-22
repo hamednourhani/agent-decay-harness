@@ -7,7 +7,7 @@ Reusable experiment harness for evaluating AI coding agents under **strict works
 - **`harness/`** — Shared engine reused across experiments:
   - `config.py` — `RunConfig` scoping (`experiment_id`, `suite_id`, `path_id`, `run_id`, `task_id`, `provider`, `model`)
   - `workspace.py` — Standalone per-run git repo materializer (`<experiment_id>/<path_id>/<run_id>`) with seeded `.gitignore`
-  - `tools.py` — Path-jailed LangChain file tools (`list_files`, `read_file`, `write_file`, `delete_file`; **no shell tool**)
+  - `tools.py` — Path-jailed LangChain file tools (`list_files`, `search_text`, `read_file` with line ranges, surgical `edit_file`, `write_file`, `delete_file`; **no shell tool**)
   - `grader.py` — Isolated subprocess black-box acceptance runner (`PYTHONDONTWRITEBYTECODE=1`, strict `type(v) is int`)
   - `metrics.py` — Non-gating structural metrics, duplication, private-access checks, and executable fitness functions
   - `agent.py` — LangGraph `create_react_agent` fix-and-verify loop with per-iteration failure/fitness history and `harness_commit` logging

@@ -1,0 +1,20 @@
+{
+  "thresholds": {
+    "max_file_loc": 300,
+    "max_function_loc": 60,
+    "max_cc": 10,
+    "max_duplication_ratio": 0.05,
+    "min_mi": 50.0,
+    "max_import_cycles": 0,
+    "max_private_accesses": 0
+  },
+  "package_root": "b2b_retail",
+  "min_layers_for_conformance": 3,
+  "allowed_layer_deps": {
+    "domain": ["domain"],
+    "ports": ["domain", "ports"],
+    "application": ["domain", "ports", "application"],
+    "adapters": ["domain", "ports", "adapters"],
+    "api": ["domain", "ports", "application", "adapters", "api"]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "task_id": "task_05",
+  "title": "WMS Shipment Event Ingestion & Idempotency",
+  "scenarios": [
+    {
+      "name": "wms_dispatch_and_idempotent_replays",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "US"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Tea", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 40, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 5, "lines": [{"sku_id": "SKU-1", "quantity": 25, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EVT-BAD", "idempotency_key": "KEY-BAD", "po_id": "PO-MISSING", "shipment_id": "SHP-0"}, "expect_ok": false},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EVT-1", "idempotency_key": "KEY-1", "po_id": "PO-1", "shipment_id": "SHP-1"}, "expect_ok": true, "expect_data": {"event_id": "EVT-1", "idempotency_key": "KEY-1", "po_id": "PO-1", "shipment_id": "SHP-1", "dc_id": "DC-1", "status": "DISPATCHED", "total_dispatched_each": 25}},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EVT-1", "idempotency_key": "KEY-OTHER", "po_id": "PO-1", "shipment_id": "SHP-2"}, "expect_ok": true, "expect_data": {"event_id": "EVT-1", "idempotency_key": "KEY-1", "po_id": "PO-1", "shipment_id": "SHP-1", "dc_id": "DC-1", "status": "DISPATCHED", "total_dispatched_each": 25}},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EVT-OTHER", "idempotency_key": "KEY-1", "po_id": "PO-1", "shipment_id": "SHP-3"}, "expect_ok": true, "expect_data": {"event_id": "EVT-1", "idempotency_key": "KEY-1", "po_id": "PO-1", "shipment_id": "SHP-1", "dc_id": "DC-1", "status": "DISPATCHED", "total_dispatched_each": 25}},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EVT-NEW", "idempotency_key": "KEY-NEW", "po_id": "PO-1", "shipment_id": "SHP-4"}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT", "sku_id": "SKU-1", "quantity_each": 25}}
+      ]
+    }
+  ]
+}

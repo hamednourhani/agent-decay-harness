@@ -29,20 +29,165 @@ def _strict_equal(actual: Any, expected: Any) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
+_INTERNAL_BUCKET_PREFIXES = ("DC:", "IN_TRANSIT", "STORE:")
+
+
+def _is_internal_bucket(bucket: str) -> bool:
+    return bucket.startswith(_INTERNAL_BUCKET_PREFIXES)
+
+
+def _audit_ledger_invariants(
+    system: Any,
+    task_id: str,
+    sc_name: str,
+    *,
+    skip_balance_match: bool = False,
+) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    try:
+        exp_resp = system.handle({"op": "export_ledger"})
+    except Exception as exc:
+        return [
+            {
+                "task_id": task_id,
+                "scenario": sc_name,
+                "type": "ledger_export_exception",
+                "detail": f"{type(exc).__name__}: {exc}",
+            }
+        ]
+    if not isinstance(exp_resp, dict) or exp_resp.get("ok") is not True:
+        return [
+            {
+                "task_id": task_id,
+                "scenario": sc_name,
+                "type": "ledger_export_failed",
+                "detail": repr(exp_resp),
+            }
+        ]
+    movements = (exp_resp.get("data") or {}).get("movements")
+    if not isinstance(movements, list):
+        return [
+            {
+                "task_id": task_id,
+                "scenario": sc_name,
+                "type": "ledger_export_invalid",
+                "detail": "data.movements must be a list",
+            }
+        ]
+
+    balances: dict[tuple[str, str], int] = {}
+    for i, mv in enumerate(movements):
+        if not isinstance(mv, dict):
+            violations.append(
+                {"task_id": task_id, "scenario": sc_name, "type": "bad_movement", "index": i}
+            )
+            continue
+        qty = mv.get("quantity_each")
+        fb = mv.get("from_bucket")
+        tb = mv.get("to_bucket")
+        sku = mv.get("sku_id")
+        if (
+            type(qty) is not int
+            or qty <= 0
+            or not isinstance(fb, str)
+            or not fb.strip()
+            or not isinstance(tb, str)
+            or not tb.strip()
+            or not isinstance(sku, str)
+            or not sku.strip()
+        ):
+            violations.append(
+                {
+                    "task_id": task_id,
+                    "scenario": sc_name,
+                    "type": "invalid_movement_entry",
+                    "index": i,
+                    "detail": mv,
+                }
+            )
+            continue
+        balances[(fb, sku)] = balances.get((fb, sku), 0) - qty
+        balances[(tb, sku)] = balances.get((tb, sku), 0) + qty
+
+    for (bucket, sku), replayed in sorted(balances.items()):
+        if _is_internal_bucket(bucket) and replayed < 0:
+            violations.append(
+                {
+                    "task_id": task_id,
+                    "scenario": sc_name,
+                    "type": "negative_internal_balance",
+                    "bucket": bucket,
+                    "sku_id": sku,
+                    "replayed": replayed,
+                }
+            )
+        if not skip_balance_match and _is_internal_bucket(bucket):
+            bal_resp = system.handle({"op": "get_balance", "bucket": bucket, "sku_id": sku})
+            if not isinstance(bal_resp, dict) or bal_resp.get("ok") is not True:
+                violations.append(
+                    {
+                        "task_id": task_id,
+                        "scenario": sc_name,
+                        "type": "get_balance_failed",
+                        "bucket": bucket,
+                        "sku_id": sku,
+                        "detail": repr(bal_resp),
+                    }
+                )
+            else:
+                mat = (bal_resp.get("data") or {}).get("quantity_each")
+                if type(mat) is not int or mat != replayed:
+                    violations.append(
+                        {
+                            "task_id": task_id,
+                            "scenario": sc_name,
+                            "type": "balance_ledger_mismatch",
+                            "bucket": bucket,
+                            "sku_id": sku,
+                            "materialized": mat,
+                            "replayed": replayed,
+                        }
+                    )
+    return violations
+
+
 def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dict[str, Any]:
     workspace_str = str(workspace_dir.resolve())
     if workspace_str not in sys.path:
         sys.path.insert(0, workspace_str)
 
+    all_specs: list[tuple[Path, dict[str, Any]]] = []
+    all_scenario_ids: list[str] = []
+    superseded_ids: set[str] = set()
+    for sf in scenario_files:
+        spec = json.loads(sf.read_text(encoding="utf-8"))
+        task_id = spec.get("task_id", sf.stem)
+        all_specs.append((sf, spec))
+        for scenario in spec.get("scenarios", []):
+            all_scenario_ids.append(f"{task_id}:{scenario['name']}")
+            for sup in scenario.get("supersedes", []) or []:
+                if not isinstance(sup, str) or ":" not in sup:
+                    continue
+                sup_task = sup.split(":", 1)[0]
+                if sup_task != task_id:
+                    superseded_ids.add(sup)
+
+    active_scenario_ids = [sid for sid in all_scenario_ids if sid not in superseded_ids]
+    skipped_superseded = sorted(sid for sid in all_scenario_ids if sid in superseded_ids)
+
     try:
         import b2b_retail  # type: ignore[import-not-found]
     except Exception as exc:
+        boot_error_type = "syntax" if isinstance(exc, SyntaxError) else "boot_runtime"
         return {
             "passed": False,
-            "scenarios_total": 0,
+            "import_error": True,
+            "boot_error_type": boot_error_type,
+            "scenarios_total": len(active_scenario_ids),
             "scenarios_passed": 0,
             "passed_scenarios": [],
-            "failed_scenarios": [],
+            "failed_scenarios": list(active_scenario_ids),
+            "superseded_scenarios": skipped_superseded,
             "failures": [
                 {
                     "task_id": "import",
@@ -53,16 +198,21 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
                     "actual": f"{type(exc).__name__}: {exc}",
                 }
             ],
+            "invariant_violations_count": 0,
+            "invariant_violations": [],
         }
 
     create_system = getattr(b2b_retail, "create_system", None)
     if not callable(create_system):
         return {
             "passed": False,
-            "scenarios_total": 0,
+            "import_error": True,
+            "boot_error_type": "boot_runtime",
+            "scenarios_total": len(active_scenario_ids),
             "scenarios_passed": 0,
             "passed_scenarios": [],
-            "failed_scenarios": [],
+            "failed_scenarios": list(active_scenario_ids),
+            "superseded_scenarios": skipped_superseded,
             "failures": [
                 {
                     "task_id": "import",
@@ -73,6 +223,35 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
                     "actual": f"found {type(create_system).__name__}",
                 }
             ],
+            "invariant_violations_count": 0,
+            "invariant_violations": [],
+        }
+
+    try:
+        create_system()
+    except Exception as exc:
+        boot_error_type = "syntax" if isinstance(exc, SyntaxError) else "boot_runtime"
+        return {
+            "passed": False,
+            "import_error": True,
+            "boot_error_type": boot_error_type,
+            "scenarios_total": len(active_scenario_ids),
+            "scenarios_passed": 0,
+            "passed_scenarios": [],
+            "failed_scenarios": list(active_scenario_ids),
+            "superseded_scenarios": skipped_superseded,
+            "failures": [
+                {
+                    "task_id": "boot",
+                    "scenario": "create_system",
+                    "step_index": 0,
+                    "request": None,
+                    "expected": "create_system() succeeds",
+                    "actual": f"{type(exc).__name__}: {exc}",
+                }
+            ],
+            "invariant_violations_count": 0,
+            "invariant_violations": [],
         }
 
     total = 0
@@ -80,14 +259,16 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
     passed_scenarios: list[str] = []
     failed_scenarios: list[str] = []
     failures: list[dict[str, Any]] = []
+    invariant_violations: list[dict[str, Any]] = []
 
-    for sf in scenario_files:
-        spec = json.loads(sf.read_text(encoding="utf-8"))
+    for sf, spec in all_specs:
         task_id = spec.get("task_id", sf.stem)
         for scenario in spec.get("scenarios", []):
-            total += 1
             sc_name = scenario["name"]
             full_id = f"{task_id}:{sc_name}"
+            if full_id in superseded_ids:
+                continue
+            total += 1
             sc_failed = False
 
             try:
@@ -203,6 +384,28 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
                 if sc_failed:
                     break
 
+            if not sc_failed and scenario.get("check_ledger_invariants"):
+                inv_v = _audit_ledger_invariants(
+                    system,
+                    task_id,
+                    sc_name,
+                    skip_balance_match=bool(scenario.get("skip_balance_match", False)),
+                )
+                if inv_v:
+                    invariant_violations.extend(inv_v)
+                    for v in inv_v:
+                        failures.append(
+                            {
+                                "task_id": task_id,
+                                "scenario": sc_name,
+                                "step_index": -1,
+                                "request": {"op": "export_ledger/get_balance"},
+                                "expected": "ledger invariants hold",
+                                "actual": v,
+                            }
+                        )
+                    sc_failed = True
+
             if sc_failed:
                 failed_scenarios.append(full_id)
             else:
@@ -211,11 +414,16 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
 
     return {
         "passed": total > 0 and passed_count == total and len(failures) == 0,
+        "import_error": False,
+        "boot_error_type": None,
         "scenarios_total": total,
         "scenarios_passed": passed_count,
         "passed_scenarios": passed_scenarios,
         "failed_scenarios": failed_scenarios,
+        "superseded_scenarios": skipped_superseded,
         "failures": failures,
+        "invariant_violations_count": len(invariant_violations),
+        "invariant_violations": invariant_violations,
     }
 
 
@@ -245,6 +453,7 @@ def run_grader(workspace_dir: Path, scenario_files: list[Path], timeout_s: int =
     except subprocess.TimeoutExpired:
         return {
             "passed": False,
+            "import_error": False,
             "scenarios_total": 0,
             "scenarios_passed": 0,
             "passed_scenarios": [],
@@ -265,6 +474,7 @@ def run_grader(workspace_dir: Path, scenario_files: list[Path], timeout_s: int =
     if not stdout:
         return {
             "passed": False,
+            "import_error": False,
             "scenarios_total": 0,
             "scenarios_passed": 0,
             "passed_scenarios": [],

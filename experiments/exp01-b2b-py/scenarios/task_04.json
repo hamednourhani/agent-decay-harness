@@ -1,0 +1,27 @@
+{
+  "task_id": "task_04",
+  "title": "Inbound Supplier Receiving",
+  "scenarios": [
+    {
+      "name": "supplier_po_ack_partial_and_full_receipt",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Other"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Rice", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-WRONG-SUP", "supplier_id": "SUP-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "CASE"}, "expect_ok": true, "expect_data": {"spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "ordered_each": 100, "received_each": 0, "status": "CREATED"}},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-EARLY", "spo_id": "SPO-1", "quantity": 10, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1"}, "expect_ok": true, "expect_data": {"spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "ordered_each": 100, "received_each": 0, "status": "ACKNOWLEDGED"}},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1"}, "expect_ok": false},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-1", "spo_id": "SPO-1", "quantity": 4, "unit": "CASE"}, "expect_ok": true, "expect_data": {"grn_id": "GRN-1", "spo_id": "SPO-1", "dc_id": "DC-1", "sku_id": "SKU-1", "received_each": 40, "total_received_each": 40, "status": "PARTIALLY_RECEIVED"}},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-1", "spo_id": "SPO-1", "quantity": 1, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-OVER", "spo_id": "SPO-1", "quantity": 61, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-2", "spo_id": "SPO-1", "quantity": 60, "unit": "EACH"}, "expect_ok": true, "expect_data": {"grn_id": "GRN-2", "spo_id": "SPO-1", "dc_id": "DC-1", "sku_id": "SKU-1", "received_each": 60, "total_received_each": 100, "status": "RECEIVED"}},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-AFTER", "spo_id": "SPO-1", "quantity": 1, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 100}}
+      ]
+    }
+  ]
+}

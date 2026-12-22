@@ -1,0 +1,28 @@
+{
+  "task_id": "task_09",
+  "title": "Inter-DC Stock Transfers",
+  "scenarios": [
+    {
+      "name": "inter_dc_transfer_lifecycle_and_conservation",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "East", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-2", "name": "West", "region": "WEST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Salt", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-SAME", "from_dc_id": "DC-1", "to_dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-OVER", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 60, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 2, "unit": "CASE"}, "expect_ok": true, "expect_data": {"transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity_each": 20, "status": "IN_TRANSIT"}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 30}},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1", "quantity_each": 20}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "complete_dc_transfer", "transfer_id": "TR-1"}, "expect_ok": true, "expect_data": {"transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity_each": 20, "status": "COMPLETED"}},
+        {"request": {"op": "complete_dc_transfer", "transfer_id": "TR-1"}, "expect_ok": false},
+        {"request": {"op": "get_transfer", "transfer_id": "TR-1"}, "expect_ok": true, "expect_data": {"transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity_each": 20, "status": "COMPLETED"}},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 20}}
+      ]
+    }
+  ]
+}

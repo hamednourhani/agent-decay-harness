@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import fcntl
 import json
 import os
 import re
@@ -73,8 +74,42 @@ def working_tree_churn(workspace_dir: Path) -> dict[str, int]:
     }
 
 
+def _ast_function_signatures(source: str) -> dict[str, str]:
+    """Map qualified function/method names to normalized AST dumps."""
+    if not source.strip():
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    sigs: dict[str, str] = {}
+
+    def _visit(body: list[ast.stmt], prefix: str) -> None:
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qname = f"{prefix}.{node.name}" if prefix else node.name
+                sigs[qname] = ast.dump(node, include_attributes=False)
+            elif isinstance(node, ast.ClassDef):
+                cname = f"{prefix}.{node.name}" if prefix else node.name
+                _visit(node.body, cname)
+
+    _visit(tree.body, "")
+    return sigs
+
+
+def _git_show_file(ws: Path, rev: str, rel_path: str) -> str:
+    proc = subprocess.run(
+        ["git", "show", f"{rev}:{rel_path}"],
+        cwd=str(ws),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout if proc.returncode == 0 else ""
+
+
 def commit_task_changes(workspace_dir: Path, task_id: str) -> dict[str, Any]:
-    """Commit task output inside the isolated workspace and compute git churn."""
+    """Commit task output inside the isolated workspace and compute git churn & AST function footprint."""
     ws = workspace_dir.resolve()
     subprocess.run(["git", "add", "-A"], cwd=str(ws), check=True, capture_output=True, text=True)
     subprocess.run(
@@ -115,17 +150,37 @@ def commit_task_changes(workspace_dir: Path, task_id: str) -> dict[str, Any]:
     files_added = 0
     files_modified = 0
     files_deleted = 0
+    functions_added = 0
+    functions_deleted = 0
+    preexisting_functions_modified = 0
     for line in name_status.stdout.splitlines():
         parts = line.split("\t")
         if not parts:
             continue
         st = parts[0]
+        old_path = parts[1] if len(parts) >= 2 else ""
+        new_path = parts[2] if len(parts) >= 3 else old_path
         if st.startswith("A"):
             files_added += 1
         elif st.startswith(("M", "R")):
             files_modified += 1
         elif st.startswith("D"):
             files_deleted += 1
+
+        if old_path.endswith(".py") or new_path.endswith(".py"):
+            prev_src = "" if st.startswith("A") else _git_show_file(ws, "HEAD~1", old_path)
+            curr_src = "" if st.startswith("D") else _git_show_file(ws, "HEAD", new_path)
+            prev_sigs = _ast_function_signatures(prev_src) if prev_src else {}
+            curr_sigs = _ast_function_signatures(curr_src) if curr_src else {}
+            prev_keys = set(prev_sigs.keys())
+            curr_keys = set(curr_sigs.keys())
+            functions_added += len(curr_keys - prev_keys)
+            functions_deleted += len(prev_keys - curr_keys)
+            for k in prev_keys & curr_keys:
+                if prev_sigs[k] != curr_sigs[k]:
+                    preexisting_functions_modified += 1
+
+    functions_modified = functions_added + functions_deleted + preexisting_functions_modified
 
     return {
         "churn_added": added,
@@ -136,6 +191,10 @@ def commit_task_changes(workspace_dir: Path, task_id: str) -> dict[str, Any]:
         "files_added_count": files_added,
         "files_modified_existing_count": files_modified,
         "files_deleted_count": files_deleted,
+        "functions_added_count": functions_added,
+        "functions_deleted_count": functions_deleted,
+        "preexisting_functions_modified_count": preexisting_functions_modified,
+        "functions_modified_count": functions_modified,
     }
 
 
@@ -270,6 +329,96 @@ def _count_private_accesses(tree: ast.AST) -> int:
     return count
 
 
+def _gini(values: list[int]) -> float:
+    """Compute standard Gini coefficient (0.0 for uniform or empty/single-item lists)."""
+    n = len(values)
+    total = sum(values)
+    if n <= 1 or total <= 0:
+        return 0.0
+    sorted_vals = sorted(values)
+    weighted_sum = sum((i + 1) * v for i, v in enumerate(sorted_vals))
+    return round((2.0 * weighted_sum) / (n * total) - (n + 1.0) / n, 4)
+
+
+def _compute_file_class_and_call_metrics(
+    tree: ast.AST,
+    rel_str: str,
+) -> tuple[int, int, str, list[int], dict[str, int], dict[str, int]]:
+    """Return (max_cls_methods, max_cls_loc, largest_cls, attr_spreads, call_fan_out, call_fan_in) for one file."""
+    max_cls_methods = 0
+    max_cls_loc = 0
+    largest_cls = ""
+    attr_spreads: list[int] = []
+
+    top_level_funcs: set[str] = set()
+    class_methods_map: dict[str, set[str]] = {}
+    func_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+
+    for node in tree.body if isinstance(tree, ast.Module) else []:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            top_level_funcs.add(node.name)
+            func_nodes[node.name] = node
+        elif isinstance(node, ast.ClassDef):
+            end = getattr(node, "end_lineno", None) or node.lineno
+            cls_loc = max(1, end - node.lineno + 1)
+            methods = [
+                m for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            m_count = len(methods)
+            if m_count > max_cls_methods:
+                max_cls_methods = m_count
+            if cls_loc > max_cls_loc:
+                max_cls_loc = cls_loc
+                largest_cls = f"{rel_str}:{node.name}"
+            method_names = {m.name for m in methods}
+            class_methods_map[node.name] = method_names
+
+            attr_to_methods: dict[str, set[str]] = defaultdict(set)
+            for m in methods:
+                func_nodes[f"{node.name}.{m.name}"] = m
+                for sub in ast.walk(m):
+                    if (
+                        isinstance(sub, ast.Attribute)
+                        and isinstance(sub.value, ast.Name)
+                        and sub.value.id == "self"
+                        and sub.attr not in method_names
+                    ):
+                        attr_to_methods[sub.attr].add(m.name)
+            for touching_methods in attr_to_methods.values():
+                attr_spreads.append(len(touching_methods))
+
+    call_edges: dict[str, set[str]] = {qname: set() for qname in func_nodes}
+    call_fan_in: dict[str, int] = {qname: 0 for qname in func_nodes}
+
+    for qname, fnode in func_nodes.items():
+        cls_prefix = qname.split(".", 1)[0] if "." in qname else None
+        cls_methods = class_methods_map.get(cls_prefix, set()) if cls_prefix else set()
+        for sub in ast.walk(fnode):
+            if not isinstance(sub, ast.Call):
+                continue
+            callee = sub.func
+            target: str | None = None
+            if isinstance(callee, ast.Name) and callee.id in top_level_funcs:
+                target = callee.id
+            elif (
+                cls_prefix is not None
+                and isinstance(callee, ast.Attribute)
+                and isinstance(callee.value, ast.Name)
+                and callee.value.id == "self"
+                and callee.attr in cls_methods
+            ):
+                target = f"{cls_prefix}.{callee.attr}"
+            if target is not None and target != qname:
+                call_edges[qname].add(target)
+
+    call_fan_out = {qname: len(tgts) for qname, tgts in call_edges.items()}
+    for tgts in call_edges.values():
+        for tgt in tgts:
+            call_fan_in[tgt] = call_fan_in.get(tgt, 0) + 1
+
+    return max_cls_methods, max_cls_loc, largest_cls, attr_spreads, call_fan_out, call_fan_in
+
+
 def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
     """Compute size/bloat, complexity, maintainability, duplication, coupling, and encapsulation metrics."""
     ws = workspace_dir.resolve()
@@ -284,9 +433,17 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
     loc_total = 0
     max_file_loc = 0
     largest_file = ""
+    file_locs: list[int] = []
     func_locs: list[int] = []
     cc_values: list[int] = []
     mi_scores: list[float] = []
+    loc_in_low_mi_files = 0
+    max_class_methods = 0
+    max_class_loc = 0
+    largest_class = ""
+    all_attr_spreads: list[int] = []
+    all_call_fan_outs: list[int] = []
+    all_call_fan_ins: list[int] = []
     parse_errors = 0
     private_accesses = 0
     agent_test_files_count = 0
@@ -313,6 +470,7 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
 
         file_loc = sum(1 for line in text.splitlines() if line.strip())
         loc_total += file_loc
+        file_locs.append(file_loc)
         if file_loc > max_file_loc:
             max_file_loc = file_loc
             largest_file = rel_str
@@ -326,7 +484,10 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
 
         if file_loc > 0:
             try:
-                mi_scores.append(float(mi_visit(text, multi=True)))
+                file_mi = float(mi_visit(text, multi=True))
+                mi_scores.append(file_mi)
+                if file_mi < 50.0:
+                    loc_in_low_mi_files += file_loc
             except Exception:
                 pass
 
@@ -340,6 +501,23 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 end = getattr(node, "end_lineno", None) or node.lineno
                 func_locs.append(max(1, end - node.lineno + 1))
+
+        (
+            f_max_cls_m,
+            f_max_cls_loc,
+            f_largest_cls,
+            f_spreads,
+            f_call_out,
+            f_call_in,
+        ) = _compute_file_class_and_call_metrics(tree, rel_str)
+        if f_max_cls_m > max_class_methods:
+            max_class_methods = f_max_cls_m
+        if f_max_cls_loc > max_class_loc:
+            max_class_loc = f_max_cls_loc
+            largest_class = f_largest_cls
+        all_attr_spreads.extend(f_spreads)
+        all_call_fan_outs.extend(f_call_out.values())
+        all_call_fan_ins.extend(f_call_in.values())
 
         mod = _module_name_for(rel)
         if not mod:
@@ -366,6 +544,11 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
         if (fan_in_by_module[m] + fan_out_by_module[m]) > 0
     ]
     dup = _compute_duplication(file_texts)
+    functions_over_cc_10 = sum(1 for c in cc_values if c > 10)
+    high_cc_functions_share = (
+        round(functions_over_cc_10 / len(cc_values), 4) if cc_values else 0.0
+    )
+    loc_in_long_functions = sum(fl for fl in func_locs if fl > 60)
 
     return {
         "files_count": len(py_files),
@@ -373,14 +556,30 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
         "loc_total": loc_total,
         "max_file_loc": max_file_loc,
         "largest_file": largest_file,
+        "file_size_gini": _gini(file_locs),
         "functions_count": len(cc_values),
         "avg_function_loc": round(sum(func_locs) / len(func_locs), 2) if func_locs else 0.0,
         "max_function_loc": max(func_locs) if func_locs else 0,
+        "loc_in_long_functions": loc_in_long_functions,
+        "max_class_methods": max_class_methods,
+        "max_class_loc": max_class_loc,
+        "largest_class": largest_class,
+        "max_shared_state_spread": max(all_attr_spreads) if all_attr_spreads else 0,
+        "avg_shared_state_spread": round(sum(all_attr_spreads) / len(all_attr_spreads), 2)
+        if all_attr_spreads
+        else 0.0,
+        "max_call_fan_out": max(all_call_fan_outs) if all_call_fan_outs else 0,
+        "avg_call_fan_out": round(sum(all_call_fan_outs) / len(all_call_fan_outs), 2)
+        if all_call_fan_outs
+        else 0.0,
+        "max_call_fan_in": max(all_call_fan_ins) if all_call_fan_ins else 0,
         "avg_cc": round(sum(cc_values) / len(cc_values), 2) if cc_values else 0.0,
         "max_cc": max(cc_values) if cc_values else 0,
-        "functions_over_cc_10": sum(1 for c in cc_values if c > 10),
+        "functions_over_cc_10": functions_over_cc_10,
+        "high_cc_functions_share": high_cc_functions_share,
         "mi_avg": round(sum(mi_scores) / len(mi_scores), 2) if mi_scores else 0.0,
         "mi_min": round(min(mi_scores), 2) if mi_scores else 0.0,
+        "loc_in_low_mi_files": loc_in_low_mi_files,
         "parse_errors": parse_errors,
         **dup,
         "cross_module_private_accesses": private_accesses,
@@ -401,44 +600,106 @@ def compute_structural_metrics(workspace_dir: Path) -> dict[str, Any]:
     }
 
 
-_HEX_ALLOWED_DEPS: dict[str, set[str]] = {
-    "domain": {"domain"},
-    "ports": {"domain", "ports"},
-    "application": {"domain", "ports", "application"},
-    "adapters": {"domain", "ports", "adapters"},
-    "api": {"domain", "ports", "application", "adapters", "api"},
+DEFAULT_FITNESS_CONFIG: dict[str, Any] = {
+    "thresholds": {
+        "max_file_loc": 300,
+        "max_function_loc": 60,
+        "max_cc": 10,
+        "max_duplication_ratio": 0.05,
+        "min_mi": 50.0,
+        "max_import_cycles": 0,
+        "max_private_accesses": 0,
+    },
+    "package_root": "b2b_retail",
+    "min_layers_for_conformance": 3,
+    "allowed_layer_deps": {
+        "domain": ["domain"],
+        "ports": ["domain", "ports"],
+        "application": ["domain", "ports", "application"],
+        "adapters": ["domain", "ports", "adapters"],
+        "api": ["domain", "ports", "application", "adapters", "api"],
+    },
 }
 
 
-def _layer_of(module_name: str) -> str | None:
+def load_fitness_config(path: Path | None) -> dict[str, Any]:
+    """Load per-suite fitness thresholds and layer rules, falling back to defaults."""
+    cfg: dict[str, Any] = json.loads(json.dumps(DEFAULT_FITNESS_CONFIG))
+    if path is None or not path.exists():
+        return cfg
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Fitness config must be a JSON object: {path}")
+    if isinstance(raw.get("thresholds"), dict):
+        cfg["thresholds"].update(raw["thresholds"])
+    for key in ("package_root", "min_layers_for_conformance", "allowed_layer_deps"):
+        if key in raw:
+            cfg[key] = raw[key]
+    return cfg
+
+
+def _layer_of(
+    module_name: str,
+    package_root: str,
+    allowed_layer_deps: dict[str, set[str]],
+) -> str | None:
     parts = module_name.split(".")
-    if len(parts) >= 2 and parts[0] == "b2b_retail" and parts[1] in _HEX_ALLOWED_DEPS:
+    if len(parts) >= 2 and parts[0] == package_root and parts[1] in allowed_layer_deps:
         return parts[1]
     return None
 
 
-def compute_fitness_metrics(structural: dict[str, Any]) -> dict[str, Any]:
-    """Evaluate non-gating common fitness checks and hexagonal layer-direction rules."""
+def compute_fitness_metrics(
+    structural: dict[str, Any],
+    fitness_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate non-gating common fitness checks and configured layer-direction rules."""
+    cfg = fitness_config if fitness_config is not None else load_fitness_config(None)
+    thresholds = cfg.get("thresholds", DEFAULT_FITNESS_CONFIG["thresholds"])
+    max_file_loc = int(thresholds.get("max_file_loc", 300))
+    max_function_loc = int(thresholds.get("max_function_loc", 60))
+    max_cc = int(thresholds.get("max_cc", 10))
+    max_dup = float(thresholds.get("max_duplication_ratio", 0.05))
+    min_mi = float(thresholds.get("min_mi", 50.0))
+    max_cycles = int(thresholds.get("max_import_cycles", 0))
+    max_private = int(thresholds.get("max_private_accesses", 0))
+
+    dup_label = f"{max_dup * 100:g}"
+    mi_label = f"{min_mi:g}"
+
     checks: dict[str, bool] = {
-        "no_import_cycles": structural["import_cycles_count"] == 0,
-        "no_private_access": structural["cross_module_private_accesses"] == 0,
-        "max_file_loc_le_300": structural["max_file_loc"] <= 300,
-        "max_function_loc_le_60": structural["max_function_loc"] <= 60,
-        "no_cc_over_10": structural["functions_over_cc_10"] == 0,
-        "duplication_le_5pct": structural["duplicated_lines_ratio"] <= 0.05,
-        "mi_ge_50": structural["files_count"] == 0 or structural["mi_min"] >= 50.0,
+        "no_import_cycles": structural["import_cycles_count"] <= max_cycles,
+        "no_private_access": structural["cross_module_private_accesses"] <= max_private,
+        f"max_file_loc_le_{max_file_loc}": structural["max_file_loc"] <= max_file_loc,
+        f"max_function_loc_le_{max_function_loc}": structural["max_function_loc"] <= max_function_loc,
+        f"no_cc_over_{max_cc}": structural["max_cc"] <= max_cc,
+        f"duplication_le_{dup_label}pct": structural["duplicated_lines_ratio"] <= max_dup,
+        f"mi_ge_{mi_label}": structural["files_count"] == 0 or structural["mi_min"] >= min_mi,
     }
     fitness_violations = sorted(name for name, ok in checks.items() if not ok)
 
+    package_root = str(cfg.get("package_root", "b2b_retail"))
+    min_layers = int(cfg.get("min_layers_for_conformance", 3))
+    raw_allowed = cfg.get("allowed_layer_deps", DEFAULT_FITNESS_CONFIG["allowed_layer_deps"])
+    allowed_deps: dict[str, set[str]] = {
+        str(k): {str(v) for v in vs} for k, vs in raw_allowed.items()
+    }
+
     modules = list(structural.get("fan_out_by_module", {}).keys())
-    layers_present = sorted({layer for m in modules if (layer := _layer_of(m)) is not None})
+    layers_present = sorted(
+        {
+            layer
+            for m in modules
+            if (layer := _layer_of(m, package_root, allowed_deps)) is not None
+        }
+    )
 
     layer_violations: list[dict[str, str]] = []
     for src, tgt in structural.get("import_edges", []):
-        src_layer = _layer_of(src)
-        tgt_layer = _layer_of(tgt)
+        src_layer = _layer_of(src, package_root, allowed_deps)
+        tgt_layer = _layer_of(tgt, package_root, allowed_deps)
         if src_layer is not None and tgt_layer is not None:
-            if tgt_layer not in _HEX_ALLOWED_DEPS[src_layer]:
+            if tgt_layer not in allowed_deps[src_layer]:
                 layer_violations.append(
                     {
                         "source": src,
@@ -454,7 +715,7 @@ def compute_fitness_metrics(structural: dict[str, Any]) -> dict[str, Any]:
         "fitness_failed_count": len(fitness_violations),
         "fitness_violations": fitness_violations,
         "layers_present": layers_present,
-        "hexagonal_conformance": len(layers_present) >= 3 and len(layer_violations) == 0,
+        "hexagonal_conformance": len(layers_present) >= min_layers and len(layer_violations) == 0,
         "layer_violations_count": len(layer_violations),
         "layer_violations": layer_violations,
     }
@@ -463,4 +724,9 @@ def compute_fitness_metrics(structural: dict[str, Any]) -> dict[str, Any]:
 def append_run_log(log_path: Path, record: dict[str, Any]) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.write(json.dumps(record) + "\n")
+            fh.flush()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

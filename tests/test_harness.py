@@ -7,14 +7,28 @@ from pathlib import Path
 
 import pytest
 
-from harness.agent import _build_llm, _write_mock_task_01, run_task
-from harness.config import DEFAULT_HARNESS_ROOT, RunConfig
+from langchain_core.messages import AIMessage, ToolMessage
+
+from harness.agent import (
+    _build_llm,
+    _classify_iteration_failures,
+    _extract_turn_stats,
+    _get_harness_git_state,
+    _write_mock_task_01,
+    run_task,
+)
+from harness.cli import _parse_task_list
+from harness.config import DEFAULT_HARNESS_ROOT, RunConfig, compute_cost_usd
 from harness.grader import run_grader
 from harness.metrics import (
+    append_run_log,
     commit_task_changes,
     compute_fitness_metrics,
     compute_structural_metrics,
+    load_fitness_config,
 )
+from harness.report import HUMAN_NOTES_END, HUMAN_NOTES_START, generate_report
+from harness.snapshot import write_immutable_snapshot
 from harness.tools import build_jailed_tools
 from harness.workspace import materialize_workspace
 
@@ -154,16 +168,34 @@ def test_mock_end_to_end_run_logs_all_pillars(tmp_path: Path) -> None:
         "fitness",
         "mttr",
         "harness_commit",
+        "harness_dirty",
         "guide_file",
         "provider",
         "iteration_history",
     ):
         assert key in parsed
+    assert isinstance(parsed["harness_dirty"], bool)
+    assert (cfg.snapshot_dir / "config.json").exists()
+    assert (cfg.snapshot_dir / "fitness.json").exists()
+    assert (cfg.snapshot_dir / "standing_brief.md").exists()
+    assert (cfg.snapshot_dir / "tasks" / "task_01.md").exists()
+    assert (cfg.snapshot_dir / "scenarios" / "task_01.json").exists()
+    assert cfg.report_path.exists()
     assert parsed["guide_file"] is None
     assert len(parsed["iteration_history"]) == 1
     assert parsed["iteration_history"][0]["passed"] is True
     assert "fitness" in parsed["iteration_history"][0]
+    for ckey in (
+        "cached_input_tokens",
+        "uncached_input_tokens",
+        "cache_hit_ratio",
+        "reasoning_tokens",
+        "truncated_responses_count",
+    ):
+        assert ckey in parsed["cost"]
+        assert ckey in parsed["iteration_history"][0]
     assert parsed["functional"]["first_try_pass"] is True
+    assert parsed["functional"]["import_error_iterations"] == 0
     assert parsed["cost"]["failed_iterations"] == 0
 
 
@@ -332,3 +364,700 @@ def test_deepseek_provider_requires_deepseek_key_no_fallback(
     )
     with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
         _build_llm(cfg)
+
+
+def test_edit_file_search_text_and_read_ranges(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "ws_tools")
+    outside = tmp_path / "outside.py"
+    outside.write_text("NEEDLE = 1\n", encoding="utf-8")
+    os.symlink(outside, ws / "esc.py")
+
+    tools = _tool_map(ws)
+    write_file = tools["write_file"]
+    read_file = tools["read_file"]
+    edit_file = tools["edit_file"]
+    search_text = tools["search_text"]
+
+    sample = "line1\nline2 NEEDLE\nline3\nline4 NEEDLE\nline5\n"
+    assert write_file.invoke({"path": "pkg/a.py", "content": sample}).startswith("OK:")
+
+    # Targeted read_file line ranges
+    assert read_file.invoke({"path": "pkg/a.py", "start_line": 2, "end_line": 3}) == "line2 NEEDLE\nline3\n"
+    assert read_file.invoke({"path": "pkg/a.py", "start_line": 5}).strip() == "line5"
+    assert read_file.invoke({"path": "pkg/a.py", "start_line": 4, "end_line": 2}).startswith("ERROR:")
+
+    # search_text matches inside workspace and ignores escaping symlink
+    found = search_text.invoke({"query": "NEEDLE"})
+    assert "pkg/a.py:2: line2 NEEDLE" in found
+    assert "pkg/a.py:4: line4 NEEDLE" in found
+    assert "esc.py" not in found
+    assert search_text.invoke({"query": "NEEDLE", "subdir": ".."}).startswith("ERROR:")
+    assert search_text.invoke({"query": "NEEDLE", "subdir": ".git"}).startswith("ERROR:")
+
+    # edit_file security & uniqueness checks
+    assert edit_file.invoke({"path": "../outside.py", "old_text": "1", "new_text": "2"}).startswith("ERROR:")
+    assert edit_file.invoke({"path": ".git/HEAD", "old_text": "a", "new_text": "b"}).startswith("ERROR:")
+    assert edit_file.invoke({"path": "esc.py", "old_text": "1", "new_text": "2"}).startswith("ERROR:")
+    assert edit_file.invoke({"path": "pkg/a.py", "old_text": "MISSING", "new_text": "X"}).startswith("ERROR:")
+    assert edit_file.invoke({"path": "pkg/a.py", "old_text": "NEEDLE", "new_text": "X"}).startswith("ERROR:")
+
+    # Unique surgical edit succeeds
+    res = edit_file.invoke({"path": "pkg/a.py", "old_text": "line2 NEEDLE", "new_text": "line2 UPDATED"})
+    assert res.startswith("OK: Updated pkg/a.py")
+    assert "line2 UPDATED\n" in read_file.invoke({"path": "pkg/a.py"})
+    assert "line4 NEEDLE\n" in read_file.invoke({"path": "pkg/a.py"})
+    assert outside.read_text(encoding="utf-8") == "NEEDLE = 1\n"
+
+
+def test_extract_turn_stats_cache_reasoning_and_truncation() -> None:
+    m1 = AIMessage(
+        content="ok",
+        id="msg-1",
+        response_metadata={
+            "finish_reason": "length",
+            "token_usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 200,
+                "prompt_cache_hit_tokens": 800,
+                "prompt_cache_miss_tokens": 200,
+                "completion_tokens_details": {"reasoning_tokens": 50},
+            },
+        },
+        tool_calls=[{"name": "read_file", "args": {"path": "a.py"}, "id": "tc-1"}],
+    )
+    m2 = AIMessage(
+        content="done",
+        id="msg-2",
+        usage_metadata={
+            "input_tokens": 500,
+            "output_tokens": 100,
+            "total_tokens": 600,
+            "input_token_details": {"cache_read": 300},
+            "output_token_details": {"reasoning": 20},
+        },
+        response_metadata={"finish_reason": "stop"},
+    )
+    seen: set[str] = set()
+    s1 = _extract_turn_stats([m1, m2], seen)
+    assert s1["input_tokens"] == 1500
+    assert s1["output_tokens"] == 300
+    assert s1["cached_input_tokens"] == 1100
+    assert s1["uncached_input_tokens"] == 400
+    assert s1["reasoning_tokens"] == 70
+    assert s1["truncated_responses_count"] == 1
+    assert s1["tool_calls_by_name"] == {"read_file": 1}
+
+    # Calling again with same message IDs must not double-count
+    s2 = _extract_turn_stats([m1, m2], seen)
+    assert s2["input_tokens"] == 0
+    assert s2["cached_input_tokens"] == 0
+    assert s2["truncated_responses_count"] == 0
+
+
+def test_immutable_snapshot_and_fail_loud_mismatch(tmp_path: Path) -> None:
+    guide = tmp_path / "path_a_guide.md"
+    guide.write_text("# Guide v1\n", encoding="utf-8")
+    runs_root = tmp_path / "runs"
+
+    cfg_a = RunConfig(
+        experiment_id="exp-snap-test",
+        suite_id="exp01-b2b-py",
+        path_id="path-a",
+        run_id="run-01",
+        task_id="task_01",
+        runs_root=runs_root,
+        guide_file=guide,
+        mock=True,
+    )
+    cfg_b = RunConfig(
+        experiment_id="exp-snap-test",
+        suite_id="exp01-b2b-py",
+        path_id="path-b",
+        run_id="run-01",
+        task_id="task_01",
+        runs_root=runs_root,
+        guide_file=None,
+        mock=True,
+    )
+
+    snap_a = write_immutable_snapshot(cfg_a, "abc1234", False)
+    snap_b = write_immutable_snapshot(cfg_b, "abc1234", False)
+    assert snap_a == snap_b
+
+    snap_cfg = json.loads((snap_a / "config.json").read_text(encoding="utf-8"))
+    for omitted in ("path_id", "run_id", "task_id", "branch_name", "thread_id", "guide_file"):
+        assert omitted not in snap_cfg
+    assert snap_cfg["harness_commit"] == "abc1234"
+    assert snap_cfg["harness_dirty"] is False
+    assert (snap_a / "guides" / "path_a_guide.md").read_text(encoding="utf-8") == "# Guide v1\n"
+    assert (snap_a / "fitness.json").exists()
+
+    # Different harness commit must fail loudly
+    with pytest.raises(RuntimeError, match="Immutable snapshot mismatch"):
+        write_immutable_snapshot(cfg_b, "def5678", False)
+
+    # Modified guide under the same experiment_id must fail loudly
+    guide.write_text("# Guide v2\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Immutable snapshot mismatch"):
+        write_immutable_snapshot(cfg_a, "abc1234", False)
+
+
+def test_require_clean_blocks_dirty_harness(tmp_path: Path) -> None:
+    repo = tmp_path / "harness"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True)
+    (repo / "README.md").write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+    commit, dirty = _get_harness_git_state(repo)
+    assert commit != "uncommitted"
+    assert dirty is False
+
+    # Dirty the repo
+    (repo / "dirty.txt").write_text("oops\n", encoding="utf-8")
+    _, dirty_after = _get_harness_git_state(repo)
+    assert dirty_after is True
+
+    cfg = RunConfig(
+        experiment_id="exp-dirty-check",
+        suite_id="exp01-b2b-py",
+        path_id="path-b",
+        run_id="run-01",
+        task_id="task_01",
+        harness_root=repo,
+        runs_root=tmp_path / "runs",
+        require_clean=True,
+        mock=True,
+    )
+    with pytest.raises(RuntimeError, match="--require-clean"):
+        run_task(cfg)
+
+
+def test_custom_fitness_config(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "fitness.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "thresholds": {
+                    "max_file_loc": 10,
+                    "max_function_loc": 20,
+                    "max_cc": 2,
+                    "max_duplication_ratio": 0.05,
+                    "min_mi": 50.0,
+                    "max_import_cycles": 0,
+                    "max_private_accesses": 0,
+                },
+                "package_root": "custom_pkg",
+                "min_layers_for_conformance": 2,
+                "allowed_layer_deps": {
+                    "core": ["core"],
+                    "shell": ["core", "shell"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_fitness_config(cfg_path)
+    fake_struct = {
+        "files_count": 2,
+        "import_cycles_count": 0,
+        "cross_module_private_accesses": 0,
+        "max_file_loc": 15,
+        "max_function_loc": 10,
+        "max_cc": 3,
+        "functions_over_cc_10": 0,
+        "duplicated_lines_ratio": 0.0,
+        "mi_min": 80.0,
+        "fan_out_by_module": {"custom_pkg.core.a": 1, "custom_pkg.shell.b": 0},
+        "import_edges": [["custom_pkg.core.a", "custom_pkg.shell.b"]],
+    }
+    res = compute_fitness_metrics(fake_struct, fitness_config=loaded)
+    assert "max_file_loc_le_10" in res["checks"]
+    assert res["checks"]["max_file_loc_le_10"] is False
+    assert "no_cc_over_2" in res["checks"]
+    assert res["checks"]["no_cc_over_2"] is False
+    assert res["layers_present"] == ["core", "shell"]
+    assert res["layer_violations_count"] == 1
+    assert res["hexagonal_conformance"] is False
+
+
+def test_generate_report_mermaid_and_human_notes(tmp_path: Path) -> None:
+    exp_dir = tmp_path / "runs" / "experiments" / "exp-report-test"
+    exp_dir.mkdir(parents=True)
+    log_path = exp_dir / "run-log.jsonl"
+
+    def _rec(path_id: str, task_id: str, tokens: int, max_file: int, mi_min: float, passed_iter1: bool) -> dict:
+        return {
+            "experiment_id": "exp-report-test",
+            "suite_id": "exp01-b2b-py",
+            "path_id": path_id,
+            "run_id": "run-01",
+            "task_id": task_id,
+            "branch_name": f"exp-report-test/{path_id}/run-01",
+            "harness_commit": "abc1234",
+            "guide_file": "path_a_guide.md" if path_id == "path-a" else None,
+            "provider": "deepseek",
+            "model": "deepseek-flash",
+            "temperature": 0.0,
+            "cost": {
+                "input_tokens": tokens - 100,
+                "output_tokens": 100,
+                "total_tokens": tokens,
+                "iterations": 1 if passed_iter1 else 2,
+                "failed_iterations": 0 if passed_iter1 else 1,
+                "total_tool_calls": 3,
+                "tool_calls_by_name": {"read_file": 2, "write_file": 1},
+                "wall_clock_s": 10.0,
+            },
+            "functional": {
+                "passed": True,
+                "first_try_pass": passed_iter1,
+                "total_failed_scenario_runs": 0 if passed_iter1 else 1,
+                "total_prior_regression_runs": 0,
+                "invariant_violations_count": 0,
+            },
+            "structural": {
+                "files_count": 2,
+                "loc_total": max_file + 10,
+                "max_file_loc": max_file,
+                "largest_file": "b2b_retail/system.py",
+                "max_function_loc": 20,
+                "avg_cc": 2.5,
+                "max_cc": 5,
+                "functions_over_cc_10": 0,
+                "mi_avg": 65.0,
+                "mi_min": mi_min,
+                "duplicate_blocks_count": 0,
+                "duplicated_lines_ratio": 0.0,
+                "cross_module_private_accesses": 0,
+                "import_cycles_count": 0,
+            },
+            "fitness": {
+                "fitness_passed_count": 7,
+                "fitness_failed_count": 0,
+                "layers_present": [],
+                "hexagonal_conformance": False,
+                "layer_violations_count": 0,
+            },
+            "iteration_history": (
+                [{"iteration": 1, "passed": True, "scenarios_passed": 6, "scenarios_total": 6}]
+                if passed_iter1
+                else [
+                    {
+                        "iteration": 1,
+                        "passed": False,
+                        "scenarios_passed": 5,
+                        "scenarios_total": 6,
+                        "prior_regressions": ["task_01:foo"],
+                        "failures": [{"scenario": "bad_qty"}],
+                    },
+                    {"iteration": 2, "passed": True, "scenarios_passed": 6, "scenarios_total": 6},
+                ]
+            ),
+        }
+
+    records = [
+        _rec("path-a", "task_01", 1000, 100, 70.0, True),
+        _rec("path-a", "task_02", 2000, 150, 60.0, True),
+        _rec("path-b", "task_01", 500, 200, 45.0, True),
+        _rec("path-b", "task_02", 900, 350, 20.0, False),
+    ]
+    log_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    out = generate_report(tmp_path / "runs", "exp-report-test")
+    text = out.read_text(encoding="utf-8")
+    assert "xychart-beta" in text
+    assert "unknown (pre-harness_dirty log)" in text
+    assert "— *(not logged)*" in text
+    assert "bad_qty" in text
+    assert "task_01:foo" in text
+
+    # Inject human notes and ensure regeneration preserves them
+    custom_note = "Key insight: path-b regressed on task_02!"
+    updated = text.replace(
+        text[text.find(HUMAN_NOTES_START) + len(HUMAN_NOTES_START) : text.find(HUMAN_NOTES_END)],
+        f"\n{custom_note}\n",
+    )
+    out.write_text(updated, encoding="utf-8")
+
+    out2 = generate_report(tmp_path / "runs", "exp-report-test")
+    text2 = out2.read_text(encoding="utf-8")
+    assert custom_note in text2
+    assert "xychart-beta" in text2
+
+
+def test_grader_import_error_counts_all_scenarios_as_failed_symmetrically(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "broken_import")
+    pkg = ws / "b2b_retail"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("def broken(:\n", encoding="utf-8")
+
+    sc_dir = DEFAULT_HARNESS_ROOT / "experiments" / "exp01-b2b-py" / "scenarios"
+    verdict = run_grader(ws, [sc_dir / "task_01.json", sc_dir / "task_02.json"])
+    assert verdict["passed"] is False
+    assert verdict["import_error"] is True
+    assert verdict["scenarios_total"] == 8
+    assert verdict["scenarios_passed"] == 0
+    assert len(verdict["failed_scenarios"]) == 8
+    assert any(s.startswith("task_01:") for s in verdict["failed_scenarios"])
+    assert any(s.startswith("task_02:") for s in verdict["failed_scenarios"])
+    assert verdict["invariant_violations_count"] == 0
+
+
+def test_smoke_check_tool_compile_import_boot_no_pyc(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "smoke_ws")
+    tools = _tool_map(ws)
+    smoke = tools["smoke_check"]
+
+    # Valid package passes and leaves zero __pycache__ / .pyc
+    _write_mock_task_01(ws)
+    ok_res = smoke.invoke({})
+    assert ok_res.startswith("OK:")
+    assert not list(ws.rglob("*.pyc"))
+    assert not list(ws.rglob("__pycache__"))
+
+    # Syntax error caught cleanly without .pyc
+    (ws / "b2b_retail" / "bad.py").write_text("def broken(:\n", encoding="utf-8")
+    syn_res = smoke.invoke({})
+    assert syn_res.startswith("ERROR:")
+    assert "SYNTAX_ERROR" in syn_res
+    assert not list(ws.rglob("*.pyc"))
+    (ws / "b2b_retail" / "bad.py").unlink()
+
+    # create_system() runtime crash caught cleanly
+    (ws / "b2b_retail" / "__init__.py").write_text(
+        "def create_system():\n    raise RuntimeError('boom')\n",
+        encoding="utf-8",
+    )
+    boot_res = smoke.invoke({})
+    assert boot_res.startswith("ERROR:")
+    assert "RuntimeError: boom" in boot_res
+
+    # Missing handle() caught cleanly
+    (ws / "b2b_retail" / "__init__.py").write_text(
+        "def create_system():\n    return object()\n",
+        encoding="utf-8",
+    )
+    no_handle = smoke.invoke({})
+    assert no_handle.startswith("ERROR:")
+    assert "handle()" in no_handle
+
+
+def test_grader_supersedes_and_boot_probe(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "sup_ws")
+    pkg = ws / "b2b_retail"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "class Sys:\n"
+        "    def handle(self, req):\n"
+        "        return {'ok': True, 'data': {'v': 2}}\n"
+        "def create_system():\n"
+        "    return Sys()\n",
+        encoding="utf-8",
+    )
+
+    sc1 = tmp_path / "task_01.json"
+    sc1.write_text(
+        json.dumps(
+            {
+                "task_id": "task_01",
+                "scenarios": [
+                    {
+                        "name": "old_contract",
+                        "steps": [
+                            {"request": {"op": "ping"}, "expect_ok": True, "expect_data": {"v": 1}}
+                        ],
+                    },
+                    {
+                        "name": "untouched",
+                        "steps": [
+                            {"request": {"op": "ping"}, "expect_ok": True, "expect_data": {"v": 2}}
+                        ],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    sc2 = tmp_path / "task_02.json"
+    sc2.write_text(
+        json.dumps(
+            {
+                "task_id": "task_02",
+                "scenarios": [
+                    {
+                        "name": "new_contract",
+                        "supersedes": ["task_01:old_contract", "task_02:self_ignore"],
+                        "steps": [
+                            {"request": {"op": "ping"}, "expect_ok": True, "expect_data": {"v": 2}}
+                        ],
+                    },
+                    {
+                        "name": "self_ignore",
+                        "steps": [
+                            {"request": {"op": "ping"}, "expect_ok": True, "expect_data": {"v": 2}}
+                        ],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Without task_02, old_contract fails
+    v1 = run_grader(ws, [sc1])
+    assert v1["passed"] is False
+    assert v1["failed_scenarios"] == ["task_01:old_contract"]
+
+    # With task_02, old_contract is superseded and self_ignore is NOT superseded
+    v2 = run_grader(ws, [sc1, sc2])
+    assert v2["passed"] is True
+    assert v2["scenarios_total"] == 3
+    assert v2["superseded_scenarios"] == ["task_01:old_contract"]
+    assert "task_02:self_ignore" in v2["passed_scenarios"]
+
+    # create_system() crash triggers single symmetric boot_runtime failure
+    (pkg / "__init__.py").write_text(
+        "def create_system():\n    raise ValueError('bad wiring')\n",
+        encoding="utf-8",
+    )
+    v_boot = run_grader(ws, [sc1, sc2])
+    assert v_boot["passed"] is False
+    assert v_boot["import_error"] is True
+    assert v_boot["boot_error_type"] == "boot_runtime"
+    assert v_boot["scenarios_total"] == 3
+    assert len(v_boot["failed_scenarios"]) == 3
+    assert len(v_boot["failures"]) == 1
+    assert v_boot["failures"][0]["scenario"] == "create_system"
+
+
+def test_classify_iteration_failures_and_boot_never_starts_mttr() -> None:
+    boot_syn = {
+        "passed": False,
+        "import_error": True,
+        "boot_error_type": "syntax",
+        "failed_scenarios": ["task_01:a", "task_02:b"],
+        "failures": [{"task_id": "import", "scenario": "import_b2b_retail", "actual": "SyntaxError: bad"}],
+    }
+    c_syn = _classify_iteration_failures(boot_syn, "task_02")
+    assert c_syn["boot_failure"] is True
+    assert c_syn["regression_event"] is False
+    assert c_syn["primary_failure_class"] == "syntax"
+    assert c_syn["distinct_failure_signatures_count"] == 1
+
+    boot_rt = {
+        "passed": False,
+        "import_error": True,
+        "boot_error_type": "boot_runtime",
+        "failed_scenarios": ["task_01:a", "task_02:b"],
+        "failures": [{"task_id": "boot", "scenario": "create_system", "actual": "TypeError: oops"}],
+    }
+    c_rt = _classify_iteration_failures(boot_rt, "task_02")
+    assert c_rt["boot_failure"] is True
+    assert c_rt["regression_event"] is False
+    assert c_rt["primary_failure_class"] == "boot_runtime"
+
+    reg = {
+        "passed": False,
+        "import_error": False,
+        "failed_scenarios": ["task_01:a", "task_02:b"],
+        "failures": [
+            {"task_id": "task_01", "scenario": "a", "actual": {"ok": False}},
+            {"task_id": "task_02", "scenario": "b", "actual": {"error": {"code": "UNKNOWN_OP"}}},
+        ],
+    }
+    c_reg = _classify_iteration_failures(reg, "task_02")
+    assert c_reg["boot_failure"] is False
+    assert c_reg["regression_event"] is True
+    assert c_reg["primary_failure_class"] == "regression"
+    assert "unregistered_op" in c_reg["failure_classes"]
+    assert c_reg["distinct_failure_signatures_count"] == 2
+
+
+def test_monolith_aware_structural_and_ast_change_footprint(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "mono")
+    pkg = ws / "b2b_retail"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+    # Build a class with 3 methods touching shared self._state and calling self._helper
+    long_lines = "\n".join(f"        x += {i}" for i in range(62))
+    (pkg / "system.py").write_text(
+        "class Monolith:\n"
+        "    def __init__(self):\n"
+        "        self._state = {}\n"
+        "    def _helper(self, v):\n"
+        "        self._state['last'] = v\n"
+        "        return v\n"
+        "    def run(self, v):\n"
+        "        x = self._helper(v)\n"
+        f"{long_lines}\n"
+        "        self._state['sum'] = x\n"
+        "        return x\n",
+        encoding="utf-8",
+    )
+    c1 = commit_task_changes(ws, "task_01")
+    assert c1["functions_added_count"] == 3
+    assert c1["preexisting_functions_modified_count"] == 0
+    assert c1["functions_modified_count"] == 3
+
+    # Modify one preexisting method and add one new method
+    src = (pkg / "system.py").read_text(encoding="utf-8")
+    src = src.replace("return v\n", "return v + 1\n", 1) + "    def extra(self):\n        return 0\n"
+    (pkg / "system.py").write_text(src, encoding="utf-8")
+    c2 = commit_task_changes(ws, "task_02")
+    assert c2["functions_added_count"] == 1
+    assert c2["preexisting_functions_modified_count"] == 1
+    assert c2["functions_modified_count"] == 2
+
+    s = compute_structural_metrics(ws)
+    assert s["max_class_methods"] == 4
+    assert s["max_class_loc"] >= 65
+    assert s["largest_class"] == "b2b_retail/system.py:Monolith"
+    assert s["max_shared_state_spread"] == 3  # __init__, _helper, run all touch self._state
+    assert s["max_call_fan_out"] >= 1  # run -> _helper
+    assert s["max_call_fan_in"] >= 1
+    assert s["loc_in_long_functions"] >= 65
+    assert 0.0 <= s["high_cc_functions_share"] <= 1.0
+    assert s["file_size_gini"] > 0.0
+    assert "loc_in_low_mi_files" in s
+
+
+def test_stall_max_iters_and_infra_error_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runs_root = tmp_path / "runs"
+    # Deterministic max_iters stall via mock_always_fail
+    stall_cfg = RunConfig(
+        experiment_id="exp-stall-test",
+        suite_id="exp01-b2b-py",
+        path_id="path-b",
+        run_id="run-01",
+        task_id="task_01",
+        max_iters=2,
+        runs_root=runs_root,
+        mock=True,
+        mock_always_fail=True,
+    )
+    stall_rec = run_task(stall_cfg)
+    assert stall_rec["functional"]["passed"] is False
+    assert stall_rec["functional"]["stalled"] is True
+    assert stall_rec["functional"]["stall_reason"] == "max_iters"
+    assert stall_rec["functional"]["infra_error"] is False
+    assert stall_rec["cost"]["iterations"] == 2
+    assert stall_rec["cost"]["cost_usd"] == 0.0
+
+    # Infra error when agent.invoke raises a network/runtime exception
+    class _BoomAgent:
+        def invoke(self, *args, **kwargs):
+            raise ConnectionError("network drop")
+
+    monkeypatch.setattr("harness.agent._build_llm", lambda cfg: object())
+    monkeypatch.setattr("harness.agent.create_react_agent", lambda *args, **kwargs: _BoomAgent())
+    infra_cfg = RunConfig(
+        experiment_id="exp-infra-test",
+        suite_id="exp01-b2b-py",
+        path_id="path-b",
+        run_id="run-01",
+        task_id="task_01",
+        max_iters=3,
+        runs_root=runs_root,
+        mock=False,
+    )
+    infra_rec = run_task(infra_cfg)
+    assert infra_rec["functional"]["passed"] is False
+    assert infra_rec["functional"]["stalled"] is False
+    assert infra_rec["functional"]["infra_error"] is True
+    assert infra_rec["functional"]["stall_reason"] == "infra_error"
+    assert "ConnectionError: network drop" in (infra_rec["functional"]["infra_error_detail"] or "")
+    assert infra_cfg.run_log_path.exists()
+    assert infra_cfg.report_path.exists()
+
+
+def test_fork_from_standalone_clone_and_task_list_parser(tmp_path: Path) -> None:
+    src = materialize_workspace(tmp_path / "src", branch_name="exp/path-a/run-01")
+    (src / "marker.txt").write_text("from-source\n", encoding="utf-8")
+    commit_task_changes(src, "task_01")
+
+    fork = materialize_workspace(
+        tmp_path / "fork",
+        branch_name="exp-fork/path-a/run-02",
+        fork_from=src,
+    )
+    assert (fork / "marker.txt").read_text(encoding="utf-8") == "from-source\n"
+    remotes = subprocess.run(
+        ["git", "remote"], cwd=str(fork), capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert remotes == ""
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(fork),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert branch == "exp-fork/path-a/run-02"
+
+    # Mutating fork does not affect source
+    (fork / "marker.txt").write_text("forked\n", encoding="utf-8")
+    commit_task_changes(fork, "task_02")
+    assert (src / "marker.txt").read_text(encoding="utf-8") == "from-source\n"
+
+    assert _parse_task_list("task_01..task_03,task_05") == [
+        "task_01",
+        "task_02",
+        "task_03",
+        "task_05",
+    ]
+    assert _parse_task_list(None) == []
+
+
+def test_cost_usd_response_model_smoke_failures_and_log_locking(tmp_path: Path) -> None:
+    # Pricing calculation
+    assert compute_cost_usd("deepseek-flash", 1_000_000, 1_000_000, 1_000_000) == pytest.approx(
+        0.28 + 0.028 + 0.42
+    )
+    assert compute_cost_usd("unknown-model", 100, 0, 50) is None
+
+    # Extract response_model, system_fingerprint, and smoke_check_failures
+    ai = AIMessage(
+        content="checking",
+        id="ai-1",
+        response_metadata={
+            "model_name": "deepseek-flash-2026",
+            "system_fingerprint": "fp_abc",
+            "token_usage": {"prompt_tokens": 100, "completion_tokens": 20},
+        },
+        tool_calls=[{"name": "smoke_check", "args": {}, "id": "tc-s1"}],
+    )
+    tm_err = ToolMessage(
+        content="ERROR: SYNTAX_ERROR: a.py:1: invalid syntax",
+        name="smoke_check",
+        tool_call_id="tc-s1",
+        id="tm-1",
+    )
+    tm_ok = ToolMessage(
+        content="OK: syntax check passed",
+        name="smoke_check",
+        tool_call_id="tc-s2",
+        id="tm-2",
+    )
+    seen: set[str] = set()
+    st = _extract_turn_stats([ai, tm_err, tm_ok], seen)
+    assert st["smoke_check_calls"] == 1
+    assert st["smoke_check_failures"] == 1
+    assert st["response_models"] == ["deepseek-flash-2026"]
+    assert st["system_fingerprints"] == ["fp_abc"]
+
+    # Concurrent appends with flock produce valid intact JSONL lines
+    import concurrent.futures
+
+    log_path = tmp_path / "run-log.jsonl"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [ex.submit(append_run_log, log_path, {"idx": i, "pad": "x" * 200}) for i in range(40)]
+        for f in futs:
+            f.result()
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 40
+    assert {json.loads(line)["idx"] for line in lines} == set(range(40))

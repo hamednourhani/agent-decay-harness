@@ -1,0 +1,38 @@
+{
+  "task_id": "task_06",
+  "title": "Ledger Reconciliation & Drift Handling",
+  "scenarios": [
+    {
+      "name": "detect_drift_freeze_reject_po_and_rebuild",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "US"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Oats", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "drift_detected": false, "frozen": false, "available_materialized": 50, "available_replayed": 50, "reserved_materialized": 0, "reserved_replayed": 0}},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "delta_each": 0}, "expect_ok": false},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "delta_each": 1.0}, "expect_ok": false},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "delta_each": -7}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "materialized_each": 43}},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "drift_detected": true, "frozen": true, "available_materialized": 43, "available_replayed": 50, "reserved_materialized": 0, "reserved_replayed": 0}},
+        {"request": {"op": "submit_po", "po_id": "PO-FROZEN", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "rebuild_projection", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "frozen": false, "available_each": 50, "reserved_each": 0}},
+        {"request": {"op": "submit_po", "po_id": "PO-OK", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true}
+      ]
+    },
+    {
+      "name": "drift_without_rebuild_leaves_ledger_intact",
+      "check_ledger_invariants": true,
+      "skip_balance_match": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "US"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Oats", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "delta_each": 3}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "materialized_each": 3}},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "drift_detected": true, "frozen": true, "available_materialized": 20, "available_replayed": 20, "reserved_materialized": 3, "reserved_replayed": 0}}
+      ]
+    }
+  ]
+}

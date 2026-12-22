@@ -1,0 +1,41 @@
+{
+  "task_id": "task_03",
+  "title": "Store Replenishment PO Submission Engine",
+  "scenarios": [
+    {
+      "name": "po_reserves_stock_and_consumes_credit",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "US"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 500}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Beans", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 100, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 3, "unit": "CASE"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "store_id": "STR-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 300, "lines": [{"sku_id": "SKU-1", "quantity_each": 30}]}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 70}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "quantity_each": 30}},
+        {"request": {"op": "get_po", "po_id": "PO-1"}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "store_id": "STR-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 300, "lines": [{"sku_id": "SKU-1", "quantity_each": 30}]}},
+        {"request": {"op": "submit_po", "po_id": "PO-OVERCREDIT", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 25, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "get_po", "po_id": "PO-OVERCREDIT"}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 70}}
+      ]
+    },
+    {
+      "name": "po_atomic_rollback_and_repeated_sku_aggregation",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "US"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 10000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "A", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "B", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-2", "dc_id": "DC-1", "sku_id": "SKU-2", "quantity": 5, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-FAIL-MULTI", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}, {"sku_id": "SKU-2", "quantity": 10, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 50}},
+        {"request": {"op": "submit_po", "po_id": "PO-DUP-SKU", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, {"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-BAD-PRICE", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1.0, "lines": [{"sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}]}, "expect_ok": false}
+      ]
+    }
+  ]
+}

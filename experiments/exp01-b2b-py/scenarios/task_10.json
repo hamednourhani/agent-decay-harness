@@ -1,0 +1,36 @@
+{
+  "task_id": "task_10",
+  "title": "Priority Fair-Share Allocation",
+  "scenarios": [
+    {
+      "name": "fair_share_scarce_pool_with_remainder",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Coffee", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-F", "name": "Flag", "tier": "FLAGSHIP", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-S", "name": "Std", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-O", "name": "Out", "tier": "OUTLET", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "allocate_fair_share", "allocation_id": "AL-1", "dc_id": "DC-1", "sku_id": "SKU-1", "requests": [{"store_id": "STR-F", "quantity": 10, "unit": "EACH"}, {"store_id": "STR-S", "quantity": 10, "unit": "EACH"}, {"store_id": "STR-O", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"allocation_id": "AL-1", "dc_id": "DC-1", "sku_id": "SKU-1", "total_allocated_each": 10, "allocations": [{"store_id": "STR-F", "tier": "FLAGSHIP", "requested_each": 10, "allocated_each": 6}, {"store_id": "STR-S", "tier": "STANDARD", "requested_each": 10, "allocated_each": 3}, {"store_id": "STR-O", "tier": "OUTLET", "requested_each": 10, "allocated_each": 1}]}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "quantity_each": 10}}
+      ]
+    },
+    {
+      "name": "fair_share_caps_and_lexicographical_tiebreak",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Coffee", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-F", "name": "Flag", "tier": "FLAGSHIP", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-B", "name": "B", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-A", "name": "A", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 9, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "allocate_fair_share", "allocation_id": "AL-2", "dc_id": "DC-1", "sku_id": "SKU-1", "requests": [{"store_id": "STR-F", "quantity": 2, "unit": "EACH"}, {"store_id": "STR-B", "quantity": 10, "unit": "EACH"}, {"store_id": "STR-A", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"allocation_id": "AL-2", "dc_id": "DC-1", "sku_id": "SKU-1", "total_allocated_each": 9, "allocations": [{"store_id": "STR-F", "tier": "FLAGSHIP", "requested_each": 2, "allocated_each": 2}, {"store_id": "STR-B", "tier": "STANDARD", "requested_each": 10, "allocated_each": 3}, {"store_id": "STR-A", "tier": "STANDARD", "requested_each": 10, "allocated_each": 4}]}}
+      ]
+    }
+  ]
+}
