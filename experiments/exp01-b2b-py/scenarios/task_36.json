@@ -1,0 +1,26 @@
+{
+  "task_id": "task_36",
+  "scenarios": [
+    {
+      "name": "scale_1000_movements_and_paged_export_budget",
+      "max_duration_ms": 5000,
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Hot", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "Cold", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-06-01"}, "expect_ok": true},
+        {"repeat": 1000, "request": {"op": "stock_in", "movement_id": "MV-{i}", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-COLD", "dc_id": "DC-1", "sku_id": "SKU-2", "quantity": 7, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "get_system_stats"}, "expect_ok": true, "expect_data": {"stores_count": 0, "dcs_count": 1, "skus_count": 2, "pos_count": 0, "movements_count": 1001, "outbox_count": 0}},
+        {"repeat": 200, "request": {"op": "get_balance_as_of", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-2", "as_of_date": "2026-06-01"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-2", "as_of_date": "2026-06-01", "quantity_each": 7}},
+        {"request": {"op": "export_ledger_paged", "limit": 0}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "export_ledger_paged", "limit": 300, "cursor": "abc"}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "export_ledger_paged", "limit": 500}, "expect_ok": true},
+        {"request": {"op": "export_ledger_paged", "limit": 500, "cursor": "500"}, "expect_ok": true},
+        {"request": {"op": "export_ledger_paged", "limit": 1, "cursor": "1000"}, "expect_ok": true, "expect_data": {"movements": [{"movement_id": "MV-COLD", "from_bucket": "EXTERNAL_VENDOR", "to_bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-2", "quantity_each": 7}], "next_cursor": null, "total_movements": 1001}}
+      ]
+    }
+  ]
+}

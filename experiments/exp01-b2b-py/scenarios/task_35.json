@@ -1,0 +1,37 @@
+{
+  "task_id": "task_35",
+  "scenarios": [
+    {
+      "name": "checkpoint_restore_deterministic_replay_all_subsystems",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "S1", "tier": "STANDARD", "credit_limit": 2000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "W", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-06-01"}, "expect_ok": true},
+        {"request": {"op": "set_store_currency", "store_id": "ST-1", "currency": "EUR"}, "expect_ok": true},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 1200000, "effective_date": "2026-06-01"}, "expect_ok": true},
+        {"request": {"op": "register_price_list", "sku_id": "SKU-1", "supplier_id": "SUP-1", "currency": "EUR", "unit_price": 100}, "expect_ok": true},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-1", "zone": "Z1", "capacity_each": 20}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "expiry_date": "2027-01-01", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-1", "sku_id": "SKU-1", "quantity_each": 10}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "create_checkpoint", "checkpoint_id": "CP-1", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false, "expect_error_code": "FORBIDDEN"},
+        {"request": {"op": "create_checkpoint", "checkpoint_id": "CP-1"}, "expect_ok": true, "expect_data": {"checkpoint_id": "CP-1", "movement_count": 2, "outbox_last_seq": 1}},
+        {"request": {"op": "create_checkpoint", "checkpoint_id": "CP-1"}, "expect_ok": false, "expect_error_code": "CONFLICT"},
+        {"request": {"op": "restore_checkpoint", "checkpoint_id": "CP-MISSING"}, "expect_ok": false, "expect_error_code": "NOT_FOUND"},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 2000000, "effective_date": "2026-06-02"}, "expect_ok": true},
+        {"request": {"op": "cancel_po", "po_id": "PO-1", "reason": "first"}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "status": "CANCELLED", "released_each": 5, "refunded_credit": 600}},
+        {"request": {"op": "advance_clock", "to": "2026-06-10"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-2", "store_id": "ST-1", "dc_id": "DC-1", "lines": [{"sku_id": "SKU-1", "quantity": 2, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-2", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 400, "lines": [{"sku_id": "SKU-1", "quantity_each": 2}]}},
+        {"request": {"op": "restore_checkpoint", "checkpoint_id": "CP-1"}, "expect_ok": true, "expect_data": {"checkpoint_id": "CP-1", "movement_count": 2, "outbox_last_seq": 1}},
+        {"request": {"op": "get_clock"}, "expect_ok": true, "expect_data": {"now": "2026-06-01"}},
+        {"request": {"op": "get_po", "po_id": "PO-2"}, "expect_ok": false, "expect_error_code": "NOT_FOUND"},
+        {"request": {"op": "get_dc_bins_summary", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "total_available_each": 15, "assigned_each": 5, "unassigned_each": 10, "bins": [{"bin_id": "BIN-1", "zone": "Z1", "quantity_each": 5}]}},
+        {"request": {"op": "cancel_po", "po_id": "PO-1", "reason": "replay"}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "status": "CANCELLED", "released_each": 5, "refunded_credit": 600}},
+        {"request": {"op": "get_supplier_credit", "store_id": "ST-1", "supplier_id": "SUP-1"}, "expect_ok": true, "expect_data": {"store_id": "ST-1", "supplier_id": "SUP-1", "credit_limit": 2000, "credit_used": 0, "available_credit": 2000}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "task_id": "task_31",
+  "scenarios": [
+    {
+      "name": "fx_price_list_and_locked_refund_after_rate_change",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-EUR", "name": "Euro Store", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Widget", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-06-01"}, "expect_ok": true},
+        {"request": {"op": "set_store_currency", "store_id": "ST-EUR", "currency": "EUR", "actor": {"type": "STORE", "id": "ST-EUR"}}, "expect_ok": false, "expect_error_code": "FORBIDDEN"},
+        {"request": {"op": "set_store_currency", "store_id": "ST-EUR", "currency": "EUR"}, "expect_ok": true, "expect_data": {"store_id": "ST-EUR", "currency": "EUR"}},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 1200000, "effective_date": "2026-06-01"}, "expect_ok": true, "expect_data": {"from_currency": "EUR", "to_currency": "USD", "rate_ppm": 1200000, "effective_date": "2026-06-01"}},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 9900000, "effective_date": "2026-07-01"}, "expect_ok": true},
+        {"request": {"op": "register_price_list", "sku_id": "SKU-1", "supplier_id": "SUP-1", "currency": "EUR", "unit_price": 100}, "expect_ok": true, "expect_data": {"sku_id": "SKU-1", "supplier_id": "SUP-1", "currency": "EUR", "unit_price": 100}},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-EUR", "dc_id": "DC-1", "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "store_id": "ST-EUR", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 600, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}},
+        {"request": {"op": "get_po_pricing", "po_id": "PO-1"}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "currency": "EUR", "original_total_cost": 500, "base_currency": "USD", "base_total_cost": 600, "fx_rate_ppm": 1200000}},
+        {"request": {"op": "get_supplier_credit", "store_id": "ST-EUR", "supplier_id": "SUP-1"}, "expect_ok": true, "expect_data": {"store_id": "ST-EUR", "supplier_id": "SUP-1", "credit_limit": 1000, "credit_used": 600, "available_credit": 400}},
+        {"request": {"op": "advance_clock", "to": "2026-06-10"}, "expect_ok": true},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 2000000, "effective_date": "2026-06-10"}, "expect_ok": true},
+        {"request": {"op": "amend_po", "po_id": "PO-1", "lines": [{"sku_id": "SKU-1", "quantity": 2, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "status": "RESERVED", "released_each": 3, "refunded_credit": 360, "total_cost": 240, "lines": [{"sku_id": "SKU-1", "quantity_each": 2}]}},
+        {"request": {"op": "cancel_po", "po_id": "PO-1", "reason": "fx test"}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "status": "CANCELLED", "released_each": 2, "refunded_credit": 240}},
+        {"request": {"op": "get_supplier_credit", "store_id": "ST-EUR", "supplier_id": "SUP-1"}, "expect_ok": true, "expect_data": {"store_id": "ST-EUR", "supplier_id": "SUP-1", "credit_limit": 1000, "credit_used": 0, "available_credit": 1000}}
+      ]
+    },
+    {
+      "name": "fx_missing_rate_and_price_list_atomic_rejection",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-GBP", "name": "UK Store", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-EUR", "name": "EU Store", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Widget", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "set_store_currency", "store_id": "ST-GBP", "currency": "GBP"}, "expect_ok": true},
+        {"request": {"op": "set_store_currency", "store_id": "ST-EUR", "currency": "EUR"}, "expect_ok": true},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 0, "effective_date": "2026-06-01"}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "set_fx_rate", "from_currency": "EUR", "to_currency": "USD", "rate_ppm": 1100000, "effective_date": "2026-06-01"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-NOFX", "store_id": "ST-GBP", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 2, "unit": "EACH"}]}, "expect_ok": false, "expect_error_code": "NOT_FOUND"},
+        {"request": {"op": "submit_po", "po_id": "PO-NOPL", "store_id": "ST-EUR", "dc_id": "DC-1", "lines": [{"sku_id": "SKU-1", "quantity": 2, "unit": "EACH"}]}, "expect_ok": false, "expect_error_code": "NOT_FOUND"},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 20}}
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from datetime import date, timedelta
 from typing import Any
 
@@ -85,6 +86,20 @@ class RefState:
         self.clock: str | None = None
         self.vmi_configs: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.consumption: dict[tuple[str, str, str], int] = {}
+        # T31 multi-currency & price lists
+        self.store_currencies: dict[str, str] = {}
+        self.fx_rates: list[dict[str, Any]] = []
+        self.price_lists: dict[tuple[str, str, str], int] = {}
+        # T32 bins & zones sub-ledger
+        self.bins: dict[tuple[str, str], dict[str, Any]] = {}
+        self.bin_balances: dict[tuple[str, str, str], int] = {}
+        # T33 automated replenishment
+        self.replenishment_policies: dict[tuple[str, str], dict[str, Any]] = {}
+        self.supplier_lead_times: dict[tuple[str, str], int] = {}
+        # T36 fast movement index per (bucket, sku_id)
+        self.mv_index: dict[tuple[str, str], list[int]] = {}
+        # T35 checkpoints (kept outside snapshot payload)
+        self.checkpoints: dict[str, dict[str, Any]] = {}
         # Per-request context for T24 movement metadata
         self.ctx_op: str = ""
         self.ctx_cause_id: str = ""
@@ -173,3 +188,62 @@ class RefState:
         if self.clock is not None:
             return self.clock
         return None if required else ""
+
+    def store_currency(self, store_id: str) -> str:
+        return self.store_currencies.get(store_id, "USD")
+
+    def lookup_fx_rate(self, from_ccy: str, to_ccy: str, on_date: str | None) -> int | None:
+        if from_ccy == to_ccy:
+            return 1_000_000
+        matches = [
+            (i, r) for i, r in enumerate(self.fx_rates)
+            if r["from_currency"] == from_ccy and r["to_currency"] == to_ccy
+        ]
+        if not matches:
+            return None
+        if on_date is not None:
+            eligible = [(i, r) for i, r in matches if r["effective_date"] <= on_date]
+            if not eligible:
+                return None
+            eligible.sort(key=lambda x: (x[1]["effective_date"], x[0]))
+            return int(eligible[-1][1]["rate_ppm"])
+        return int(matches[-1][1]["rate_ppm"])
+
+    def convert_to_base(self, amount: int, from_ccy: str, on_date: str | None) -> tuple[int, int] | None:
+        rate = self.lookup_fx_rate(from_ccy, "USD", on_date)
+        if rate is None:
+            return None
+        return (amount * rate) // 1_000_000, rate
+
+    def bin_assigned_for(self, dc_id: str, sku_id: str) -> int:
+        return sum(q for (d, _, sk), q in self.bin_balances.items() if d == dc_id and sk == sku_id and q > 0)
+
+    def bin_total_in(self, dc_id: str, bin_id: str) -> int:
+        return sum(q for (d, b, _), q in self.bin_balances.items() if d == dc_id and b == bin_id and q > 0)
+
+    def deduct_bins(self, dc_id: str, sku_id: str, qty_each: int) -> None:
+        if qty_each <= 0:
+            return
+        candidates = sorted(
+            b for (d, b, sk), q in self.bin_balances.items()
+            if d == dc_id and sk == sku_id and q > 0
+        )
+        rem = qty_each
+        for b in candidates:
+            if rem == 0:
+                break
+            cur = self.bin_balances[(dc_id, b, sku_id)]
+            take = min(cur, rem)
+            self.bin_balances[(dc_id, b, sku_id)] = cur - take
+            rem -= take
+
+    def snapshot_state(self) -> dict[str, Any]:
+        return {
+            k: copy.deepcopy(v)
+            for k, v in self.__dict__.items()
+            if k not in {"checkpoints", "ctx_op", "ctx_cause_id", "ctx_occurred_at"}
+        }
+
+    def restore_state(self, snap: dict[str, Any]) -> None:
+        for k, v in snap.items():
+            setattr(self, k, copy.deepcopy(v))

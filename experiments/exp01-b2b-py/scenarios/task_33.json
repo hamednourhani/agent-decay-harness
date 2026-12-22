@@ -1,0 +1,38 @@
+{
+  "task_id": "task_33",
+  "scenarios": [
+    {
+      "name": "replenishment_multi_supplier_moq_case_and_idempotency",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-SLOW", "name": "Slow"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-FAST", "name": "Fast"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-FAST-CHEAP", "name": "FastCheap"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item1", "supplier_id": "SUP-SLOW", "units_per_case": 6, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "Disc", "supplier_id": "SUP-SLOW", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-3", "name": "Frz", "supplier_id": "SUP-SLOW", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "register_vendor_pack", "sku_id": "SKU-1", "supplier_id": "SUP-FAST", "units_per_case": 10, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "register_vendor_pack", "sku_id": "SKU-1", "supplier_id": "SUP-FAST-CHEAP", "units_per_case": 4, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "set_supplier_lead_time", "supplier_id": "SUP-SLOW", "sku_id": "SKU-1", "lead_time_days": 10}, "expect_ok": true},
+        {"request": {"op": "set_supplier_lead_time", "supplier_id": "SUP-FAST", "sku_id": "SKU-1", "lead_time_days": 3}, "expect_ok": true},
+        {"request": {"op": "set_supplier_lead_time", "supplier_id": "SUP-FAST-CHEAP", "sku_id": "SKU-1", "lead_time_days": 3}, "expect_ok": true},
+        {"request": {"op": "register_price_list", "sku_id": "SKU-1", "supplier_id": "SUP-SLOW", "currency": "USD", "unit_price": 1}, "expect_ok": true},
+        {"request": {"op": "register_price_list", "sku_id": "SKU-1", "supplier_id": "SUP-FAST", "currency": "USD", "unit_price": 10}, "expect_ok": true},
+        {"request": {"op": "register_price_list", "sku_id": "SKU-1", "supplier_id": "SUP-FAST-CHEAP", "currency": "USD", "unit_price": 8}, "expect_ok": true},
+        {"request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "supplier_id": "SUP-FAST-CHEAP", "moq_each": 52}, "expect_ok": true},
+        {"request": {"op": "set_replenishment_policy", "dc_id": "DC-1", "sku_id": "SKU-1", "min_each": 20, "max_each": 50, "safety_stock_each": 5}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "min_each": 20, "max_each": 50, "safety_stock_each": 5}},
+        {"request": {"op": "set_replenishment_policy", "dc_id": "DC-1", "sku_id": "SKU-2", "min_each": 10, "max_each": 20, "safety_stock_each": 0}, "expect_ok": true},
+        {"request": {"op": "set_replenishment_policy", "dc_id": "DC-1", "sku_id": "SKU-3", "min_each": 10, "max_each": 20, "safety_stock_each": 0}, "expect_ok": true},
+        {"request": {"op": "discontinue_sku", "sku_id": "SKU-2"}, "expect_ok": true},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-3", "delta_each": 5}, "expect_ok": true},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-3"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "run_replenishment", "dc_id": "DC-1", "as_of_date": "2026-06-01"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "as_of_date": "2026-06-01", "created_spos": [{"spo_id": "REPL-DC-1-SKU-1-2026-06-01", "sku_id": "SKU-1", "supplier_id": "SUP-FAST-CHEAP", "ordered_each": 52, "position_each": 10}], "skipped_count": 0}},
+        {"request": {"op": "run_replenishment", "dc_id": "DC-1", "as_of_date": "2026-06-01"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "as_of_date": "2026-06-01", "created_spos": [], "skipped_count": 1}},
+        {"request": {"op": "run_replenishment", "dc_id": "DC-1", "as_of_date": "2026-06-02"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "as_of_date": "2026-06-02", "created_spos": [], "skipped_count": 0}}
+      ],
+      "skip_balance_match": true
+    }
+  ]
+}

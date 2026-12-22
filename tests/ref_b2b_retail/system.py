@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .auth import authorize
+from .extensions import handle_extensions
 from .ledger import handle_ledger
 from .orders import handle_orders
 from .state import TIERS, RefState, err, is_int, is_iso_date, is_str, ok
@@ -16,10 +17,31 @@ _LEDGER_OPS = {
     "get_movement_meta",
     "trace_movement",
     "export_ledger",
+    "export_ledger_paged",
+    "get_system_stats",
+    "get_state_digest",
     "inject_balance_drift",
     "reconcile_sku",
     "rebuild_projection",
     "submit_cycle_count",
+}
+_EXT_OPS = {
+    "set_store_currency",
+    "set_fx_rate",
+    "register_price_list",
+    "get_po_pricing",
+    "register_bin",
+    "put_away",
+    "get_bin_balance",
+    "get_dc_bins_summary",
+    "set_replenishment_policy",
+    "set_supplier_lead_time",
+    "run_replenishment",
+    "query_pos",
+    "query_movements",
+    "inventory_summary",
+    "create_checkpoint",
+    "restore_checkpoint",
 }
 _ORDER_OPS = {
     "set_store_dc_affinity",
@@ -397,4 +419,6 @@ class RefSystem:
             return handle_orders(st, op, req)
         if op in _SUPPLY_OPS:
             return handle_supply(st, op, req)
+        if op in _EXT_OPS:
+            return handle_extensions(st, op, req)
         return err("VALIDATION", f"unknown op: {op}")

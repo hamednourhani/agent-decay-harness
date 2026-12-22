@@ -30,6 +30,15 @@ _ADMIN_ONLY_OPS = {
     "discontinue_sku",
     "set_substitution",
     "recall_lot",
+    "set_store_currency",
+    "set_fx_rate",
+    "register_price_list",
+    "register_bin",
+    "set_replenishment_policy",
+    "set_supplier_lead_time",
+    "run_replenishment",
+    "create_checkpoint",
+    "restore_checkpoint",
 }
 
 _WMS_OPS = {
@@ -44,6 +53,7 @@ _WMS_OPS = {
     "initiate_region_transfer",
     "complete_region_transfer",
     "submit_cycle_count",
+    "put_away",
 }
 
 _STORE_OPS = {
@@ -85,6 +95,15 @@ _READ_OPS = {
     "get_allocation_policy",
     "get_substitutable_atp",
     "get_lot_trace",
+    "get_po_pricing",
+    "get_bin_balance",
+    "get_dc_bins_summary",
+    "query_pos",
+    "query_movements",
+    "inventory_summary",
+    "get_system_stats",
+    "export_ledger_paged",
+    "get_state_digest",
 }
 
 

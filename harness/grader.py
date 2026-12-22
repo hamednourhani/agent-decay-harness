@@ -5,8 +5,19 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
+
+
+def _subst_repeat_index(obj: Any, idx: int) -> Any:
+    if isinstance(obj, str):
+        return obj.replace("{i}", str(idx))
+    if isinstance(obj, list):
+        return [_subst_repeat_index(x, idx) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _subst_repeat_index(v, idx) for k, v in obj.items()}
+    return obj
 
 
 def _strict_equal(actual: Any, expected: Any) -> bool:
@@ -287,7 +298,19 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
                 failed_scenarios.append(full_id)
                 continue
 
-            for idx, step in enumerate(scenario.get("steps", [])):
+            raw_steps = scenario.get("steps", [])
+            expanded_steps: list[dict[str, Any]] = []
+            for st_item in raw_steps:
+                rep = st_item.get("repeat")
+                if type(rep) is int and rep >= 1:
+                    base_step = {k: v for k, v in st_item.items() if k != "repeat"}
+                    for r_i in range(rep):
+                        expanded_steps.append(_subst_repeat_index(base_step, r_i))
+                else:
+                    expanded_steps.append(st_item)
+
+            sc_t0 = time.perf_counter()
+            for idx, step in enumerate(expanded_steps):
                 req = step["request"]
                 try:
                     resp = system.handle(dict(req))
@@ -399,6 +422,22 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
                         break
                 if sc_failed:
                     break
+
+            max_dur_ms = scenario.get("max_duration_ms")
+            if not sc_failed and isinstance(max_dur_ms, (int, float)) and not isinstance(max_dur_ms, bool) and max_dur_ms > 0:
+                elapsed_ms = (time.perf_counter() - sc_t0) * 1000.0
+                if elapsed_ms > float(max_dur_ms):
+                    failures.append(
+                        {
+                            "task_id": task_id,
+                            "scenario": sc_name,
+                            "step_index": -2,
+                            "request": {"op": "performance_budget"},
+                            "expected": f"<= {max_dur_ms}ms",
+                            "actual": f"{elapsed_ms:.1f}ms",
+                        }
+                    )
+                    sc_failed = True
 
             if not sc_failed and scenario.get("check_ledger_invariants"):
                 inv_v = _audit_ledger_invariants(

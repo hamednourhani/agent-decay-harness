@@ -8,9 +8,9 @@ from harness.grader import _evaluate_in_process
 from tests.ref_b2b_retail import create_system
 
 
-def test_exp01_tasks_01_to_30_scenarios_pass_reference() -> None:
+def test_exp01_tasks_01_to_37_scenarios_pass_reference() -> None:
     sc_dir = DEFAULT_HARNESS_ROOT / "experiments" / "exp01-b2b-py" / "scenarios"
-    sc_files = [sc_dir / f"task_{i:02d}.json" for i in range(1, 31)]
+    sc_files = [sc_dir / f"task_{i:02d}.json" for i in range(1, 38)]
     assert all(p.exists() for p in sc_files)
 
     class _FakeMod:

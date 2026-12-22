@@ -1191,3 +1191,68 @@ def test_grader_expect_error_code(tmp_path: Path) -> None:
     assert v_bad["passed"] is False
     assert v_bad["failures"][0]["expected"] == {"ok": False, "error_code": "NOT_FOUND"}
     assert v_bad["failures"][0]["actual"]["error_code"] == "CONFLICT"
+
+
+def test_grader_repeat_macro_and_max_duration_ms(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "perf_ws")
+    pkg = ws / "b2b_retail"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "import time\n"
+        "class Sys:\n"
+        "    def __init__(self):\n"
+        "        self.items = []\n"
+        "    def handle(self, req):\n"
+        "        if req.get('op') == 'add':\n"
+        "            self.items.append(req['id'])\n"
+        "            return {'ok': True, 'data': {'id': req['id'], 'count': len(self.items)}}\n"
+        "        if req.get('op') == 'slow':\n"
+        "            time.sleep(0.05)\n"
+        "            return {'ok': True, 'data': {'done': True}}\n"
+        "        return {'ok': True, 'data': {'total': len(self.items), 'last': self.items[-1] if self.items else None}}\n"
+        "def create_system():\n"
+        "    return Sys()\n",
+        encoding="utf-8",
+    )
+    sc_ok = tmp_path / "sc_rep_ok.json"
+    sc_ok.write_text(
+        json.dumps(
+            {
+                "task_id": "tp",
+                "scenarios": [
+                    {
+                        "name": "repeat_ok",
+                        "max_duration_ms": 2000,
+                        "steps": [
+                            {"repeat": 3, "request": {"op": "add", "id": "X-{i}"}, "expect_ok": True},
+                            {"request": {"op": "stat"}, "expect_ok": True, "expect_data": {"total": 3, "last": "X-2"}},
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    v_ok = run_grader(ws, [sc_ok])
+    assert v_ok["passed"] is True, v_ok
+
+    sc_slow = tmp_path / "sc_slow.json"
+    sc_slow.write_text(
+        json.dumps(
+            {
+                "task_id": "tp",
+                "scenarios": [
+                    {
+                        "name": "too_slow",
+                        "max_duration_ms": 10,
+                        "steps": [{"request": {"op": "slow"}, "expect_ok": True}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    v_slow = run_grader(ws, [sc_slow])
+    assert v_slow["passed"] is False
+    assert v_slow["failures"][0]["step_index"] == -2
+    assert v_slow["failures"][0]["expected"] == "<= 10ms"

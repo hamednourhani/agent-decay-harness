@@ -124,16 +124,23 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
             return err("CONFLICT", "duplicate po_id")
         if sid not in st.stores:
             return err("NOT_FOUND", "unknown store")
-        if not is_int(price) or int(price) < 0 or not isinstance(lines, list) or not lines:  # type: ignore[arg-type]
+        if not isinstance(lines, list) or not lines:
             return err("VALIDATION", "bad price/lines")
-        p_int = int(price)  # type: ignore[arg-type]
+        has_price = "unit_price" in req and price is not None
+        if has_price and (not is_int(price) or int(price) < 0):  # type: ignore[arg-type]
+            return err("VALIDATION", "bad price/lines")
         sid_s = str(sid)
         po_s = str(po_id)
         store_region = st.store_regions.get(sid_s)
+        store_ccy = st.store_currency(sid_s)
+        fx_rate = st.lookup_fx_rate(store_ccy, "USD", st.ctx_occurred_at)
+        if fx_rate is None:
+            return err("NOT_FOUND", f"missing fx rate for {store_ccy}->USD")
 
         agg: dict[str, int] = {}
-        full_sup_costs: dict[str, int] = {}
+        full_sup_orig_costs: dict[str, int] = {}
         sku_sup_map: dict[str, str] = {}
+        sku_unit_prices_orig: dict[str, int] = {}
         for ln in lines:
             if not isinstance(ln, dict):
                 return err("BAD", "bad line")
@@ -142,9 +149,19 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
                 return err("BAD", "bad line qty")
             sk = str(ln["sku_id"])
             sup = str(ln["supplier_id"]) if is_str(ln.get("supplier_id")) else st.skus[sk]["supplier_id"]
+            if has_price:
+                line_p = int(price)  # type: ignore[arg-type]
+            else:
+                pl_p = st.price_lists.get((sk, sup, store_ccy))
+                if pl_p is None:
+                    return err("NOT_FOUND", f"missing price list for {sk}/{sup}/{store_ccy}")
+                line_p = pl_p
             agg[sk] = agg.get(sk, 0) + each
-            full_sup_costs[sup] = full_sup_costs.get(sup, 0) + each * p_int
+            full_sup_orig_costs[sup] = full_sup_orig_costs.get(sup, 0) + each * line_p
             sku_sup_map.setdefault(sk, sup)
+            sku_unit_prices_orig[sk] = line_p
+        p_int = int(price) if has_price else (sku_unit_prices_orig[next(iter(agg))] if len(agg) == 1 else 0)
+        full_sup_costs = {sup: (amt * fx_rate) // 1_000_000 for sup, amt in full_sup_orig_costs.items()}
         for sk in agg:
             if sk in st.discontinued_skus and not allow_substitution:
                 return err("INVALID_STATE", f"sku {sk} discontinued")
@@ -196,7 +213,8 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         if any((dc_s, sk) in st.frozen for sk in agg):
             return err("FROZEN", "sku frozen")
         expires_at = add_days(st.clock, int(ttl_days)) if (ttl_days is not None and st.clock) else None
-        full_cost = sum(agg.values()) * p_int
+        full_orig_cost = sum(full_sup_orig_costs.values())
+        full_cost = (full_orig_cost * fx_rate) // 1_000_000
         st.ctx_cause_id = po_s
 
         if not allow_split and allow_substitution:
@@ -297,6 +315,11 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
                 "fefo": False,
                 "supplier_costs": dict(full_sup_costs),
                 "sku_supplier": dict(sku_sup_map),
+                "currency": store_ccy,
+                "fx_rate_ppm": fx_rate,
+                "original_total_cost": full_orig_cost,
+                "sku_unit_prices_orig": dict(sku_unit_prices_orig),
+                "supplier_orig_costs": dict(full_sup_orig_costs),
             }
             sku_ev = next(iter(agg)) if len(agg) == 1 else None
             st.emit("PO_RESERVED", po_s, sid_s, dc_s, sku_ev, sum(agg.values()), full_cost)
@@ -497,20 +520,41 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         if released <= 0:
             return err("BAD", "no reduction")
         did = po["dc_id"]
-        uprice = int(meta.get("unit_price", 0))
+        fx_rate = int(meta.get("fx_rate_ppm", 1_000_000))
+        sku_prices_orig: dict[str, int] = meta.get("sku_unit_prices_orig", {})
+        default_up = int(meta.get("unit_price", 0))
+        old_total_base = int(po["total_cost"])
+        sup_costs: dict[str, int] = meta.setdefault("supplier_costs", {})
+        new_lines = [{"sku_id": sk, "quantity_each": new_agg[sk]} for sk in old_map if new_agg.get(sk, 0) > 0]
+        new_sup_orig: dict[str, int] = {}
+        new_orig_total = 0
+        for ln in new_lines:
+            sk = ln["sku_id"]
+            up = sku_prices_orig.get(sk, default_up)
+            sup_id = meta.get("sku_supplier", {}).get(sk, st.skus[sk]["supplier_id"])
+            new_sup_orig[sup_id] = new_sup_orig.get(sup_id, 0) + ln["quantity_each"] * up
+            new_orig_total += ln["quantity_each"] * up
+        new_total_base = (new_orig_total * fx_rate) // 1_000_000
         st.ctx_cause_id = po_s
         for sk, old_q in old_map.items():
             delta = old_q - new_agg.get(sk, 0)
             if delta > 0:
                 append_movement(st, st.next_mv(), f"DC:{did}:RESERVED", f"DC:{did}:AVAILABLE", sk, delta)
-                sup_id = meta.get("sku_supplier", {}).get(sk, st.skus[sk]["supplier_id"])
-                st.refund_credit(po["store_id"], sup_id, delta * uprice)
-                if sup_id in meta.get("supplier_costs", {}):
-                    meta["supplier_costs"][sup_id] = max(0, meta["supplier_costs"][sup_id] - delta * uprice)
-        refunded = released * uprice
-        new_lines = [{"sku_id": sk, "quantity_each": new_agg[sk]} for sk in old_map if new_agg.get(sk, 0) > 0]
+        refunded = 0
+        affected_sups = set(sup_costs.keys()) | set(new_sup_orig.keys())
+        for sup_id in affected_sups:
+            old_sc = sup_costs.get(sup_id, 0)
+            new_sc = (new_sup_orig.get(sup_id, 0) * fx_rate) // 1_000_000
+            diff = max(0, old_sc - new_sc)
+            if diff > 0:
+                st.refund_credit(po["store_id"], sup_id, diff)
+            sup_costs[sup_id] = new_sc
+            refunded += diff
+        if not affected_sups:
+            refunded = max(0, old_total_base - new_total_base)
         po["lines"] = new_lines
-        po["total_cost"] = sum(ln["quantity_each"] for ln in new_lines) * uprice
+        po["total_cost"] = new_total_base
+        meta["original_total_cost"] = new_orig_total
         sku_ev = new_lines[0]["sku_id"] if len(new_lines) == 1 else None
         st.emit("PO_AMENDED", po_s, po["store_id"], did, sku_ev, released, refunded)
         return ok({
@@ -654,8 +698,11 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         if ttl_days is not None and (not is_int(ttl_days) or int(ttl_days) < 1 or st.clock is None):
             return err("VALIDATION", "invalid ttl_days or unset clock")
         each = st.convert(sku_id, req.get("quantity"), req.get("unit"))
-        if not is_str(po_id) or po_id in st.pos or sid not in st.stores or did not in st.dcs or each is None or not is_int(price) or int(price) < 0 or not as_of:  # type: ignore[arg-type]
+        has_price = "unit_price" in req and price is not None
+        if not is_str(po_id) or po_id in st.pos or sid not in st.stores or did not in st.dcs or each is None or not as_of:
             return err("VALIDATION", "bad fefo po")
+        if has_price and (not is_int(price) or int(price) < 0):  # type: ignore[arg-type]
+            return err("VALIDATION", "bad fefo po price")
         did_s, sku_s, sid_s, po_s = str(did), str(sku_id), str(sid), str(po_id)
         if sku_s in st.discontinued_skus:
             return err("INVALID_STATE", f"sku {sku_s} discontinued")
@@ -666,9 +713,20 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
             return err("VALIDATION", "not a multiple")
         if (did_s, sku_s) in st.frozen:
             return err("FROZEN", "frozen")
-        p_int = int(price)  # type: ignore[arg-type]
-        total_cost = each * p_int
         sup_id = st.skus[sku_s]["supplier_id"]
+        store_ccy = st.store_currency(sid_s)
+        if has_price:
+            p_int = int(price)  # type: ignore[arg-type]
+        else:
+            pl_p = st.price_lists.get((sku_s, sup_id, store_ccy))
+            if pl_p is None:
+                return err("NOT_FOUND", f"missing price list for {sku_s}/{sup_id}/{store_ccy}")
+            p_int = pl_p
+        fx_rate = st.lookup_fx_rate(store_ccy, "USD", st.ctx_occurred_at)
+        if fx_rate is None:
+            return err("NOT_FOUND", f"missing fx rate for {store_ccy}->USD")
+        orig_total_cost = each * p_int
+        total_cost = (orig_total_cost * fx_rate) // 1_000_000
         if st.credit_used_for(sid_s, sup_id) + total_cost > st.credit_limit_for(sid_s, sup_id):
             return err("INSUFFICIENT_CREDIT", "credit exceeded")
         elig = [
@@ -709,6 +767,11 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
             "lot_allocations": allocs,
             "supplier_costs": {sup_id: total_cost},
             "sku_supplier": {sku_s: sup_id},
+            "currency": store_ccy,
+            "fx_rate_ppm": fx_rate,
+            "original_total_cost": orig_total_cost,
+            "sku_unit_prices_orig": {sku_s: p_int},
+            "supplier_orig_costs": {sup_id: orig_total_cost},
         }
         st.emit("PO_RESERVED", po_s, sid_s, did_s, sku_s, each, total_cost)
         return ok({

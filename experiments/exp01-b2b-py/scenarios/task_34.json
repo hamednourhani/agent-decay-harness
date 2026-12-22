@@ -1,0 +1,31 @@
+{
+  "task_id": "task_34",
+  "scenarios": [
+    {
+      "name": "query_pos_cursor_stability_movements_and_inventory_summary",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-2", "name": "D2", "region": "WEST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "S1", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "W", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-06-01"}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "expiry_date": "2027-01-01", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-2", "dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-A", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 30, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-B", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-C", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 20, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "query_pos", "sort_by": "total_cost", "limit": 2}, "expect_ok": true, "expect_data": {"items": [{"po_id": "PO-B", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 100, "lines": [{"sku_id": "SKU-1", "quantity_each": 10}]}, {"po_id": "PO-C", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 200, "lines": [{"sku_id": "SKU-1", "quantity_each": 10}]}], "next_cursor": "200:PO-C", "total_matched": 3}},
+        {"request": {"op": "submit_po", "po_id": "PO-D", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 5, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "query_pos", "sort_by": "total_cost", "limit": 2, "cursor": "200:PO-C"}, "expect_ok": true, "expect_data": {"items": [{"po_id": "PO-A", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 300, "lines": [{"sku_id": "SKU-1", "quantity_each": 10}]}], "next_cursor": null, "total_matched": 4}},
+        {"request": {"op": "query_movements", "cause_op": "stock_in", "limit": 1}, "expect_ok": true, "expect_data": {"items": [{"seq": 2, "movement_id": "M-2", "from_bucket": "EXTERNAL_VENDOR", "to_bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 20, "occurred_at": "2026-06-01", "op": "stock_in"}], "next_cursor": null, "total_matched": 1}},
+        {"request": {"op": "inventory_summary", "group_by": "dc", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"group_by": "dc", "groups": [{"dc_id": "DC-1", "available_each": 10, "reserved_each": 40, "staged_each": 0, "quarantine_each": 0}, {"dc_id": "DC-2", "available_each": 20, "reserved_each": 0, "staged_each": 0, "quarantine_each": 0}]}},
+        {"request": {"op": "inventory_summary", "group_by": "region", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"group_by": "region", "groups": [{"region": "EAST", "available_each": 10, "reserved_each": 40, "in_transit_inbound_each": 0, "in_transit_outbound_each": 0}, {"region": "WEST", "available_each": 20, "reserved_each": 0, "in_transit_inbound_each": 0, "in_transit_outbound_each": 0}]}},
+        {"request": {"op": "inventory_summary", "group_by": "sku"}, "expect_ok": true, "expect_data": {"group_by": "sku", "groups": [{"sku_id": "SKU-1", "dc_available_each": 30, "dc_reserved_each": 40, "in_transit_each": 0, "store_on_hand_each": 0}]}},
+        {"request": {"op": "inventory_summary", "group_by": "lot"}, "expect_ok": true, "expect_data": {"group_by": "lot", "groups": [{"lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "status": "ACTIVE", "available_each": 50, "reserved_each": 0, "in_transit_each": 0, "quarantined_each": 0, "expired_each": 0}]}},
+        {"request": {"op": "inventory_summary", "group_by": "bad"}, "expect_ok": false, "expect_error_code": "VALIDATION"}
+      ]
+    }
+  ]
+}

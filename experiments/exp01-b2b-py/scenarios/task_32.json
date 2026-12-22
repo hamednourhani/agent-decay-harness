@@ -1,0 +1,45 @@
+{
+  "task_id": "task_32",
+  "scenarios": [
+    {
+      "name": "bin_put_away_capacity_pick_order_and_cancel_return",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Store", "tier": "STANDARD", "credit_limit": 2000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Widget", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-B", "zone": "Z1", "capacity_each": 15}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "bin_id": "BIN-B", "zone": "Z1", "capacity_each": 15}},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-A", "zone": "Z1", "capacity_each": 10}, "expect_ok": true},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-A", "zone": "Z1", "capacity_each": 10}, "expect_ok": false, "expect_error_code": "CONFLICT"},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-C", "zone": "Z2", "capacity_each": 20}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-A", "sku_id": "SKU-1", "quantity_each": 8}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "bin_id": "BIN-A", "sku_id": "SKU-1", "quantity_each": 8, "bin_total_each": 8, "unassigned_each": 22}},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-A", "sku_id": "SKU-1", "quantity_each": 5}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-B", "sku_id": "SKU-1", "quantity_each": 12}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "bin_id": "BIN-B", "sku_id": "SKU-1", "quantity_each": 12, "bin_total_each": 12, "unassigned_each": 10}},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-C", "sku_id": "SKU-1", "quantity_each": 15}, "expect_ok": false, "expect_error_code": "INSUFFICIENT_STOCK"},
+        {"request": {"op": "get_bin_balance", "dc_id": "DC-1", "bin_id": "BIN-A", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "bin_id": "BIN-A", "sku_id": "SKU-1", "quantity_each": 8, "capacity_each": 10, "available_capacity_each": 2}},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 14, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "get_dc_bins_summary", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "total_available_each": 16, "assigned_each": 6, "unassigned_each": 10, "bins": [{"bin_id": "BIN-B", "zone": "Z1", "quantity_each": 6}]}},
+        {"request": {"op": "cancel_po", "po_id": "PO-1", "reason": "test"}, "expect_ok": true},
+        {"request": {"op": "get_dc_bins_summary", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "total_available_each": 30, "assigned_each": 6, "unassigned_each": 24, "bins": [{"bin_id": "BIN-B", "zone": "Z1", "quantity_each": 6}]}}
+      ]
+    },
+    {
+      "name": "bin_permissions_and_lot_validation",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "S1", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1}, "expect_ok": true},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-1", "zone": "COLD", "capacity_each": 20, "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false, "expect_error_code": "FORBIDDEN"},
+        {"request": {"op": "register_bin", "dc_id": "DC-1", "bin_id": "BIN-1", "zone": "COLD", "capacity_each": 20}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "expiry_date": "2027-01-01", "quantity": 10, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-1", "sku_id": "SKU-1", "quantity_each": 5, "lot_id": "LOT-1", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false, "expect_error_code": "FORBIDDEN"},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-1", "sku_id": "SKU-1", "quantity_each": 5, "lot_id": "LOT-NOPE"}, "expect_ok": false, "expect_error_code": "NOT_FOUND"},
+        {"request": {"op": "put_away", "dc_id": "DC-1", "bin_id": "BIN-1", "sku_id": "SKU-1", "quantity_each": 5, "lot_id": "LOT-1", "actor": {"type": "WMS", "id": "W-1"}}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "bin_id": "BIN-1", "sku_id": "SKU-1", "quantity_each": 5, "bin_total_each": 5, "unassigned_each": 5}}
+      ]
+    }
+  ]
+}

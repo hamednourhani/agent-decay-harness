@@ -13,8 +13,12 @@ def append_movement(st: RefState, mid: str, fb: str, tb: str, sku_id: str, qty_e
         "sku_id": sku_id,
         "quantity_each": qty_each,
     }
+    idx = len(st.movements)
     st.movements.append(mv)
     st.movement_ids.add(mid)
+    st.mv_index.setdefault((fb, sku_id), []).append(idx)
+    if tb != fb:
+        st.mv_index.setdefault((tb, sku_id), []).append(idx)
     st.movement_meta[mid] = {
         "movement_id": mid,
         "from_bucket": fb,
@@ -26,14 +30,17 @@ def append_movement(st: RefState, mid: str, fb: str, tb: str, sku_id: str, qty_e
     }
     st.mat_bal[(fb, sku_id)] = st.mat_bal.get((fb, sku_id), 0) - qty_each
     st.mat_bal[(tb, sku_id)] = st.mat_bal.get((tb, sku_id), 0) + qty_each
+    if fb.startswith("DC:") and fb.endswith(":AVAILABLE"):
+        dc_id = fb[3:-10]
+        st.deduct_bins(dc_id, sku_id, qty_each)
     return dict(mv)
 
 
 def replay_balance(st: RefState, bucket: str, sku_id: str, *, as_of_date: str | None = None) -> int:
     total = 0
-    for mv in st.movements:
-        if mv["sku_id"] != sku_id:
-            continue
+    indices = st.mv_index.get((bucket, sku_id), [])
+    for idx in indices:
+        mv = st.movements[idx]
         if as_of_date is not None:
             occ = st.movement_meta.get(mv["movement_id"], {}).get("occurred_at")
             if occ is None or occ > as_of_date:
@@ -125,6 +132,54 @@ def handle_ledger(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
 
     if op == "export_ledger":
         return ok({"movements": [dict(m) for m in st.movements]})
+
+    if op == "export_ledger_paged":
+        limit = req.get("limit")
+        cursor = req.get("cursor")
+        if not is_int(limit) or int(limit) < 1:  # type: ignore[arg-type]
+            return err("VALIDATION", "limit must be positive int")
+        start = 0
+        if cursor is not None:
+            if not is_str(cursor) or not str(cursor).isdigit():
+                return err("VALIDATION", "invalid cursor")
+            start = int(str(cursor))
+        lim_i = int(limit)  # type: ignore[arg-type]
+        total = len(st.movements)
+        chunk = [dict(m) for m in st.movements[start : start + lim_i]]
+        end = start + len(chunk)
+        next_cur = str(end) if end < total else None
+        return ok({"movements": chunk, "next_cursor": next_cur, "total_movements": total})
+
+    if op == "get_system_stats":
+        return ok({
+            "stores_count": len(st.stores),
+            "dcs_count": len(st.dcs),
+            "skus_count": len(st.skus),
+            "pos_count": len(st.pos),
+            "movements_count": len(st.movements),
+            "outbox_count": len(st.outbox),
+        })
+
+    if op == "get_state_digest":
+        prefixes = ("DC:", "IN_TRANSIT", "STORE:")
+        bals = {
+            f"{b}|{sk}": q
+            for (b, sk), q in sorted(st.mat_bal.items())
+            if b.startswith(prefixes) and q != 0
+        }
+        creds = {
+            f"{sid}|{sup}": amt
+            for (sid, sup), amt in sorted(st.credit_used.items())
+            if amt != 0
+        }
+        statuses = {pid: st.pos[pid]["status"] for pid in sorted(st.pos)}
+        return ok({
+            "balances": bals,
+            "credit_used": creds,
+            "po_statuses": statuses,
+            "outbox_count": len(st.outbox),
+            "movement_count": len(st.movements),
+        })
 
     if op == "inject_balance_drift":
         b, sku_id, delta = req.get("bucket"), req.get("sku_id"), req.get("delta_each")

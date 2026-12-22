@@ -228,7 +228,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "orders_amend_po_skip_credit_refund",
         "orders.py",
-        'st.refund_credit(po["store_id"], sup_id, delta * uprice)',
+        'st.refund_credit(po["store_id"], sup_id, diff)',
         "pass",
     ),
     (
@@ -467,6 +467,115 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         'if lot.get("status", "ACTIVE") == "RECALLED":\n            return err("INVALID_STATE", "lot already recalled")',
         'if False:\n            return err("INVALID_STATE", "lot already recalled")',
     ),
+    # --- T31: Multi-currency & price lists ---
+    (
+        "ext_fx_skip_effective_date_filter",
+        "state.py",
+        'eligible = [(i, r) for i, r in matches if r["effective_date"] <= on_date]',
+        'eligible = list(matches)',
+    ),
+    (
+        "ext_fx_wrong_floor_rounding",
+        "orders.py",
+        'full_cost = (full_orig_cost * fx_rate) // 1_000_000',
+        'full_cost = full_orig_cost',
+    ),
+    (
+        "ext_fx_allow_non_positive_rate",
+        "extensions.py",
+        'if not is_int(rate) or int(rate) <= 0 or not is_iso_date(eff):',
+        'if not is_int(rate) or not is_iso_date(eff):',
+    ),
+    (
+        "ext_amend_use_latest_fx_instead_of_locked",
+        "orders.py",
+        'fx_rate = int(meta.get("fx_rate_ppm", 1_000_000))\n        sku_prices_orig: dict[str, int] = meta.get("sku_unit_prices_orig", {})',
+        'fx_rate = st.lookup_fx_rate(meta.get("currency", "USD"), "USD", st.ctx_occurred_at) or 1_000_000\n        sku_prices_orig: dict[str, int] = meta.get("sku_unit_prices_orig", {})',
+    ),
+    # --- T32: Bins & zones sub-ledger ---
+    (
+        "ext_bin_allow_over_capacity",
+        "extensions.py",
+        'if st.bin_total_in(did_s, bid_s) + q_i > bin_rec["capacity_each"]:',
+        'if False:',
+    ),
+    (
+        "ext_bin_allow_over_unassigned",
+        "extensions.py",
+        'if q_i > unassigned:\n            return err("INSUFFICIENT_STOCK", "insufficient unassigned stock")',
+        'if False:\n            return err("INSUFFICIENT_STOCK", "insufficient unassigned stock")',
+    ),
+    (
+        "state_bin_deduct_reverse_order",
+        "state.py",
+        'candidates = sorted(\n            b for (d, b, sk), q in self.bin_balances.items()\n            if d == dc_id and sk == sku_id and q > 0\n        )',
+        'candidates = sorted(\n            (b for (d, b, sk), q in self.bin_balances.items()\n            if d == dc_id and sk == sku_id and q > 0), reverse=True\n        )',
+    ),
+    (
+        "ledger_skip_bin_deduction",
+        "ledger.py",
+        'st.deduct_bins(dc_id, sku_id, qty_each)',
+        'pass',
+    ),
+    # --- T33: Automated replenishment ---
+    (
+        "ext_repl_include_discontinued",
+        "extensions.py",
+        'if sku_s in st.discontinued_skus or (did_s, sku_s) in st.frozen:',
+        'if (did_s, sku_s) in st.frozen:',
+    ),
+    (
+        "ext_repl_skip_moq_floor",
+        "extensions.py",
+        'order_each = max(moq, ((needed + upc - 1) // upc) * upc)',
+        'order_each = ((needed + upc - 1) // upc) * upc',
+    ),
+    (
+        "ext_repl_ignore_lead_time_ranking",
+        "extensions.py",
+        'st.supplier_lead_times.get((sup, sku_s), 999_999),',
+        '0,',
+    ),
+    # --- T34: Query & read-model API ---
+    (
+        "ext_query_pos_skip_cursor_cost",
+        "extensions.py",
+        'matched = [p for p in matched if (int(p["total_cost"]), p["po_id"]) > ckey]',
+        'pass',
+    ),
+    (
+        "ext_query_inv_summary_bad_group",
+        "extensions.py",
+        'if gb not in {"dc", "region", "sku", "lot"}:',
+        'if gb not in {"dc", "region", "sku", "lot", "bad"}:',
+    ),
+    # --- T35: Checkpoint & restore ---
+    (
+        "ext_cp_allow_duplicate",
+        "extensions.py",
+        'if cid in st.checkpoints:\n            return err("CONFLICT", "duplicate checkpoint_id")',
+        'if False:\n            return err("CONFLICT", "duplicate checkpoint_id")',
+    ),
+    (
+        "ext_cp_skip_restore_state",
+        "extensions.py",
+        'st.restore_state(st.checkpoints[str(cid)])',
+        'pass',
+    ),
+    # --- T36: Scale & paged export ---
+    (
+        "ledger_paged_skip_cursor",
+        "ledger.py",
+        'start = int(str(cursor))',
+        'start = 0',
+    ),
+    # --- T37: State digest ---
+    (
+        "ledger_digest_include_zero_balances",
+        "ledger.py",
+        'if b.startswith(prefixes) and q != 0',
+        'if b.startswith(prefixes)',
+    ),
 ]
 
 
@@ -497,7 +606,7 @@ def _run_one_mutant(
 def test_exp01_mutation_kill_rate(tmp_path: Path) -> None:
     src_pkg = DEFAULT_HARNESS_ROOT / "tests" / "ref_b2b_retail"
     sc_dir = DEFAULT_HARNESS_ROOT / "experiments" / "exp01-b2b-py" / "scenarios"
-    scenario_files = [sc_dir / f"task_{i:02d}.json" for i in range(1, 31)]
+    scenario_files = [sc_dir / f"task_{i:02d}.json" for i in range(1, 38)]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         results = list(
