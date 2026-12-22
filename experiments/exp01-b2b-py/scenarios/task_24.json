@@ -1,0 +1,45 @@
+{
+  "task_id": "task_24",
+  "title": "As-Of Audit Query & Movement Lineage",
+  "scenarios": [
+    {
+      "name": "as_of_business_time_backdated_events_and_lineage",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Honey", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-12-01"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 100, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-BAD", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH", "occurred_at": "2026-02-30"}, "expect_ok": false},
+        {"request": {"op": "stock_in", "movement_id": "M-WK", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH", "occurred_at": "2026-W01-1"}, "expect_ok": false},
+        {"request": {"op": "advance_clock", "to": "2026-12-05"}, "expect_ok": true},
+        {"request": {"op": "stock_out", "movement_id": "M-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-LATE", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH", "occurred_at": "2026-12-02"}, "expect_ok": true},
+        {
+          "request": {"op": "get_movement_meta", "movement_id": "M-LATE"},
+          "expect_ok": true,
+          "expect_data": {"movement_id": "M-LATE", "from_bucket": "EXTERNAL_VENDOR", "to_bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 20, "occurred_at": "2026-12-02", "cause_ref": {"op": "stock_in", "id": "M-LATE"}}
+        },
+        {"request": {"op": "get_balance_as_of", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-11-30"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-11-30", "quantity_each": 0}},
+        {"request": {"op": "get_balance_as_of", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-12-01"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-12-01", "quantity_each": 100}},
+        {"request": {"op": "get_balance_as_of", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-12-02"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-12-02", "quantity_each": 120}},
+        {"request": {"op": "get_balance_as_of", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-12-05"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "as_of_date": "2026-12-05", "quantity_each": 90}},
+        {
+          "request": {"op": "trace_movement", "movement_id": "M-LATE"},
+          "expect_ok": true,
+          "expect_data": {
+            "movement_id": "M-LATE",
+            "entity_id": "M-LATE",
+            "chain": [
+              {"movement_id": "M-LATE", "op": "stock_in", "from_bucket": "EXTERNAL_VENDOR", "to_bucket": "DC:DC-1:AVAILABLE", "quantity_each": 20, "occurred_at": "2026-12-02"}
+            ]
+          }
+        },
+        {"request": {"op": "get_movement_meta", "movement_id": "MISSING"}, "expect_ok": false},
+        {"request": {"op": "trace_movement", "movement_id": "MISSING"}, "expect_ok": false}
+      ]
+    }
+  ]
+}

@@ -36,6 +36,22 @@
         {"request": {"op": "submit_po", "po_id": "PO-DUP-SKU", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, {"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}]}, "expect_ok": false},
         {"request": {"op": "submit_po", "po_id": "PO-BAD-PRICE", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 1.0, "lines": [{"sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}]}, "expect_ok": false}
       ]
+    },
+    {
+      "name": "global_credit_limit_shared_across_suppliers",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Beta"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "US"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 500}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Beans", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "Tea", "supplier_id": "SUP-2", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-2", "dc_id": "DC-1", "sku_id": "SKU-2", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-2", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-2", "quantity": 25, "unit": "EACH"}]}, "expect_ok": false}
+      ]
     }
   ]
 }

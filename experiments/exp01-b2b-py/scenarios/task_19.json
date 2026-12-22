@@ -1,0 +1,59 @@
+{
+  "task_id": "task_19",
+  "title": "Business Clock & Reservation TTL",
+  "scenarios": [
+    {
+      "name": "clock_ttl_expiry_and_lot_restoration",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 200}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Milk", "supplier_id": "SUP-1", "units_per_case": 5, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "get_clock"}, "expect_ok": true, "expect_data": {"now": null}},
+        {"request": {"op": "set_clock", "now": "2026-12-01"}, "expect_ok": true, "expect_data": {"now": "2026-12-01"}},
+        {"request": {"op": "set_clock", "now": "2026-11-30"}, "expect_ok": false},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH", "expiry_date": "2027-01-10"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-2", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "ttl_days": 5, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "unit_price": 10, "ttl_days": 2}, "expect_ok": true},
+        {"request": {"op": "allocate_fair_share", "allocation_id": "AL-1", "dc_id": "DC-1", "sku_id": "SKU-1", "ttl_days": 2, "requests": [{"store_id": "ST-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "advance_clock", "to": "2026-11-30"}, "expect_ok": false},
+        {
+          "request": {"op": "advance_clock", "to": "2026-12-04"},
+          "expect_ok": true,
+          "expect_data": {"now": "2026-12-04", "expired_ids": ["AL-1", "PO-1"], "released_each": 15, "refunded_credit": 100}
+        },
+        {"request": {"op": "get_po", "po_id": "PO-1"}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "status": "EXPIRED", "total_cost": 100, "lines": [{"sku_id": "SKU-1", "quantity_each": 10}]}},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EV-EXP", "idempotency_key": "IK-EXP", "po_id": "PO-1", "shipment_id": "SHP-EXP"}, "expect_ok": false},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-RE", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "unit_price": 10}, "expect_ok": true},
+        {
+          "request": {"op": "advance_clock", "to": "2026-12-06"},
+          "expect_ok": true,
+          "expect_data": {"now": "2026-12-06", "expired_ids": ["PO-2"], "released_each": 5, "refunded_credit": 50}
+        },
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "quantity_each": 10}}
+      ]
+    },
+    {
+      "name": "optional_as_of_date_and_split_ttl",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Butter", "supplier_id": "SUP-1", "units_per_case": 5, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "expiry_date": "2026-12-05"}, "expect_ok": true},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-NOCLK", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 2, "unit": "EACH", "unit_price": 5}, "expect_ok": false},
+        {"request": {"op": "quarantine_expired_lots", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": false},
+        {"request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "available_each": 10, "reserved_each": 0, "inbound_po_each": 0, "in_transit_in_each": 0, "backordered_each": 0, "net_atp_each": 10, "lots": [{"lot_id": "LOT-1", "expiry_date": "2026-12-05", "available_each": 10}]}},
+        {"request": {"op": "set_clock", "now": "2026-12-01"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-SP", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 5, "allow_split": true, "ttl_days": 1, "lines": [{"sku_id": "SKU-1", "quantity": 15, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "advance_clock", "to": "2026-12-02"}, "expect_ok": true, "expect_data": {"now": "2026-12-02", "expired_ids": ["PO-SP-A"], "released_each": 10, "refunded_credit": 50}},
+        {"request": {"op": "get_po", "po_id": "PO-SP"}, "expect_ok": true, "expect_data": {"po_id": "PO-SP", "store_id": "ST-1", "dc_id": "DC-1", "status": "PARTIALLY_CANCELLED", "total_cost": 50, "children": ["PO-SP-A", "PO-SP-B"], "lines": [{"sku_id": "SKU-1", "quantity_each": 15}]}},
+        {"request": {"op": "advance_clock", "to": "2026-12-05"}, "expect_ok": true, "expect_data": {"now": "2026-12-05", "expired_ids": [], "released_each": 0, "refunded_credit": 0}},
+        {"request": {"op": "get_atp", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "available_each": 0, "reserved_each": 0, "inbound_po_each": 0, "in_transit_in_each": 0, "backordered_each": 5, "net_atp_each": -5, "lots": []}},
+        {"request": {"op": "quarantine_expired_lots", "dc_id": "DC-1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "as_of_date": "2026-12-05", "quarantined_each": 10, "lots": [{"lot_id": "LOT-1", "quarantined_each": 10}]}}
+      ]
+    }
+  ]
+}

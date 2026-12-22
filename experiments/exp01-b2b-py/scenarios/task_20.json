@@ -1,0 +1,73 @@
+{
+  "task_id": "task_20",
+  "title": "Actor Permissions & Vendor-Managed Inventory",
+  "scenarios": [
+    {
+      "name": "actor_permission_matrix_atomic_rejections",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Alpha", "actor": {"type": "ADMIN", "id": "ADM-1"}}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Beta"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "One", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-2", "name": "Two", "tier": "OUTLET", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Salt", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-BAD", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false},
+        {"request": {"op": "stock_in", "movement_id": "M-BAD2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "actor": {"type": "UNKNOWN", "id": "X"}}, "expect_ok": false},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH", "actor": {"type": "WMS", "id": "WMS-1"}}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-X", "name": "Denied", "supplier_id": "SUP-1", "units_per_case": 1, "cases_per_pallet": 1, "actor": {"type": "WMS", "id": "WMS-1"}}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-DENY", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 5, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}], "actor": {"type": "STORE", "id": "ST-2"}}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-DENY2", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 5, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}], "actor": {"type": "SUPPLIER", "id": "SUP-1"}}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 5, "lines": [{"sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}], "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": true},
+        {"request": {"op": "cancel_po", "po_id": "PO-1", "reason": "wrong store", "actor": {"type": "STORE", "id": "ST-2"}}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-SELF", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 5, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}], "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": true},
+        {"request": {"op": "cancel_po", "po_id": "PO-SELF", "reason": "own cancel", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": true},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EV-DENY", "idempotency_key": "IK-DENY", "po_id": "PO-1", "shipment_id": "SHP-1", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EV-1", "idempotency_key": "IK-1", "po_id": "PO-1", "shipment_id": "SHP-1", "actor": {"type": "WMS", "id": "WMS-1"}}, "expect_ok": true},
+        {"request": {"op": "ingest_store_receipt", "event_id": "EV-R1", "idempotency_key": "IK-R1", "po_id": "PO-1", "shipment_id": "SHP-1", "actor": {"type": "STORE", "id": "ST-2"}}, "expect_ok": false},
+        {"request": {"op": "ingest_store_receipt", "event_id": "EV-R1", "idempotency_key": "IK-R1", "po_id": "PO-1", "shipment_id": "SHP-1", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": true},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-DENY", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "actor": {"type": "SUPPLIER", "id": "SUP-2"}}, "expect_ok": false},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "actor": {"type": "SUPPLIER", "id": "SUP-1"}}, "expect_ok": true},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1", "actor": {"type": "SUPPLIER", "id": "SUP-2"}}, "expect_ok": false},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1", "actor": {"type": "SUPPLIER", "id": "SUP-1"}}, "expect_ok": true},
+        {"request": {"op": "receive_supplier_goods", "grn_id": "GRN-1", "spo_id": "SPO-1", "quantity": 10, "unit": "EACH", "actor": {"type": "SUPPLIER", "id": "SUP-1"}}, "expect_ok": true},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-1", "actor": {"type": "WMS", "id": "WMS-1"}}, "expect_ok": false},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-1", "sku_id": "SKU-1", "actor": {"type": "ADMIN", "id": "ADM-1"}}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-12-01", "actor": {"type": "SUPPLIER", "id": "SUP-1"}}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 50}}
+      ]
+    },
+    {
+      "name": "vmi_replenishment_cap_and_dispatch",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Alpha"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Sugar", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "set_clock", "now": "2026-12-10"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 200, "unit": "EACH"}, "expect_ok": true},
+        {
+          "request": {"op": "set_vmi_config", "supplier_id": "SUP-1", "store_id": "ST-1", "sku_id": "SKU-1", "dc_id": "DC-1", "cover_days": 14, "unit_price": 5},
+          "expect_ok": true,
+          "expect_data": {"supplier_id": "SUP-1", "store_id": "ST-1", "sku_id": "SKU-1", "dc_id": "DC-1", "cover_days": 14, "unit_price": 5}
+        },
+        {"request": {"op": "report_store_consumption", "store_id": "ST-1", "sku_id": "SKU-1", "consumed_each": 100, "day": "2026-12-03", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": true},
+        {"request": {"op": "report_store_consumption", "store_id": "ST-1", "sku_id": "SKU-1", "consumed_each": 30, "day": "2026-12-04", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": true},
+        {
+          "request": {"op": "report_store_consumption", "store_id": "ST-1", "sku_id": "SKU-1", "consumed_each": 40, "day": "2026-12-10", "actor": {"type": "STORE", "id": "ST-1"}},
+          "expect_ok": true,
+          "expect_data": {"store_id": "ST-1", "sku_id": "SKU-1", "day": "2026-12-10", "total_consumed_day_each": 40}
+        },
+        {"request": {"op": "vmi_replenish", "po_id": "PO-VMI-CAP", "supplier_id": "SUP-1", "store_id": "ST-1", "sku_id": "SKU-1", "quantity": 141, "unit": "EACH", "actor": {"type": "SUPPLIER", "id": "SUP-1"}}, "expect_ok": false},
+        {"request": {"op": "vmi_replenish", "po_id": "PO-VMI-DENY", "supplier_id": "SUP-1", "store_id": "ST-1", "sku_id": "SKU-1", "quantity": 100, "unit": "EACH", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false},
+        {
+          "request": {"op": "vmi_replenish", "po_id": "PO-VMI-1", "supplier_id": "SUP-1", "store_id": "ST-1", "sku_id": "SKU-1", "quantity": 120, "unit": "EACH", "actor": {"type": "SUPPLIER", "id": "SUP-1"}},
+          "expect_ok": true,
+          "expect_data": {"po_id": "PO-VMI-1", "supplier_id": "SUP-1", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity_each": 120, "total_cost": 600, "max_replenish_each": 140, "status": "RESERVED"}
+        },
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EV-VMI", "idempotency_key": "IK-VMI", "po_id": "PO-VMI-1", "shipment_id": "SHP-VMI", "actor": {"type": "WMS", "id": "WMS-1"}}, "expect_ok": true}
+      ]
+    }
+  ]
+}

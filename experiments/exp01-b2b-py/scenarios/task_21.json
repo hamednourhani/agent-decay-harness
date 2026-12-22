@@ -1,0 +1,79 @@
+{
+  "task_id": "task_21",
+  "title": "Per-Supplier Store Credit Policy Change",
+  "scenarios": [
+    {
+      "name": "independent_per_supplier_credit_and_custom_limits",
+      "supersedes": ["task_03:global_credit_limit_shared_across_suppliers"],
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Beta"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "STANDARD", "credit_limit": 500}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Beans", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "Tea", "supplier_id": "SUP-2", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-2", "dc_id": "DC-1", "sku_id": "SKU-2", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-2", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-2", "quantity": 25, "unit": "EACH"}]}, "expect_ok": true},
+        {
+          "request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1"},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 500, "credit_used": 300, "available_credit": 200}
+        },
+        {
+          "request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-2"},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-2", "credit_limit": 500, "credit_used": 250, "available_credit": 250}
+        },
+        {"request": {"op": "submit_po", "po_id": "PO-OVER-S1", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 21, "unit": "EACH"}]}, "expect_ok": false},
+        {
+          "request": {"op": "set_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 800, "actor": {"type": "ADMIN", "id": "ADM-1"}},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 800}
+        },
+        {"request": {"op": "set_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 900, "actor": {"type": "STORE", "id": "STR-1"}}, "expect_ok": false},
+        {"request": {"op": "set_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": -1}, "expect_ok": false},
+        {"request": {"op": "cancel_po", "po_id": "PO-1", "reason": "refund sup-1 only"}, "expect_ok": true},
+        {
+          "request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1"},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 800, "credit_used": 0, "available_credit": 800}
+        },
+        {
+          "request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-2"},
+          "expect_ok": true,
+          "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-2", "credit_limit": 500, "credit_used": 250, "available_credit": 250}
+        }
+      ]
+    },
+    {
+      "name": "multi_supplier_po_atomicity_and_rma_refund_isolation",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Beta"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "STR-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 300}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "A", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "B", "supplier_id": "SUP-2", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-2", "dc_id": "DC-1", "sku_id": "SKU-2", "quantity": 50, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-FAIL", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, {"sku_id": "SKU-2", "quantity": 35, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1"}, "expect_ok": true, "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 300, "credit_used": 0, "available_credit": 300}},
+        {"request": {"op": "submit_po", "po_id": "PO-MIX", "store_id": "STR-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, {"sku_id": "SKU-2", "quantity": 20, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "ingest_wms_dispatch", "event_id": "EV-1", "idempotency_key": "IK-1", "po_id": "PO-MIX", "shipment_id": "SHP-1"}, "expect_ok": true},
+        {"request": {"op": "ingest_store_receipt", "event_id": "EV-2", "idempotency_key": "IK-2", "po_id": "PO-MIX", "shipment_id": "SHP-1"}, "expect_ok": true},
+        {"request": {"op": "create_rma", "rma_id": "RMA-1", "store_id": "STR-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH", "unit_credit": 10, "reason": "damaged"}, "expect_ok": true},
+        {
+          "request": {"op": "dispose_rma", "rma_id": "RMA-1", "disposition": "RESTOCK"},
+          "expect_ok": true,
+          "expect_data": {"rma_id": "RMA-1", "store_id": "STR-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity_each": 5, "total_credit": 50, "reason": "damaged", "status": "RESTOCKED", "store_credit_used": 350}
+        },
+        {"request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-1"}, "expect_ok": true, "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-1", "credit_limit": 300, "credit_used": 150, "available_credit": 150}},
+        {"request": {"op": "get_supplier_credit", "store_id": "STR-1", "supplier_id": "SUP-2"}, "expect_ok": true, "expect_data": {"store_id": "STR-1", "supplier_id": "SUP-2", "credit_limit": 300, "credit_used": 200, "available_credit": 100}}
+      ]
+    }
+  ]
+}

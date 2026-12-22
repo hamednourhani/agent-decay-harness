@@ -1,0 +1,93 @@
+{
+  "task_id": "task_17",
+  "title": "Cross-Docking",
+  "scenarios": [
+    {
+      "name": "full_cross_dock_dispatch_and_store_receipt",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "FLAGSHIP", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Tea", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {
+          "request": {"op": "submit_po", "po_id": "PO-BO", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}]},
+          "expect_ok": true,
+          "expect_data": {"po_id": "PO-BO", "store_id": "ST-1", "dc_id": "DC-1", "status": "BACKORDERED", "total_cost": 0, "lines": [{"sku_id": "SKU-1", "quantity_each": 30}]}
+        },
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 3, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1"}, "expect_ok": true},
+        {
+          "request": {"op": "receive_cross_dock", "grn_id": "GRN-CD-1", "spo_id": "SPO-1", "quantity": 3, "unit": "CASE", "target_po_id": "PO-BO"},
+          "expect_ok": true,
+          "expect_data": {"grn_id": "GRN-CD-1", "spo_id": "SPO-1", "dc_id": "DC-1", "sku_id": "SKU-1", "target_po_id": "PO-BO", "staged_po_id": "PO-BO", "staged_each": 30, "remaining_backorder_each": 0, "spo_status": "RECEIVED"}
+        },
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:INBOUND_DOCK", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:INBOUND_DOCK", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1", "quantity_each": 30}},
+        {
+          "request": {"op": "ingest_wms_dispatch", "event_id": "EV-CD-1", "idempotency_key": "IK-CD-1", "po_id": "PO-BO", "shipment_id": "SHP-CD-1"},
+          "expect_ok": true,
+          "expect_data": {"event_id": "EV-CD-1", "idempotency_key": "IK-CD-1", "po_id": "PO-BO", "shipment_id": "SHP-CD-1", "dc_id": "DC-1", "status": "DISPATCHED", "total_dispatched_each": 30}
+        },
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1", "quantity_each": 0}},
+        {
+          "request": {"op": "ingest_store_receipt", "event_id": "EV-RC-1", "idempotency_key": "IK-RC-1", "po_id": "PO-BO", "shipment_id": "SHP-CD-1"},
+          "expect_ok": true,
+          "expect_data": {"event_id": "EV-RC-1", "idempotency_key": "IK-RC-1", "po_id": "PO-BO", "shipment_id": "SHP-CD-1", "store_id": "ST-1", "status": "DELIVERED", "total_received_each": 30, "anomaly": null}
+        },
+        {"request": {"op": "get_balance", "bucket": "STORE:ST-1:ON_HAND", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "STORE:ST-1:ON_HAND", "sku_id": "SKU-1", "quantity_each": 30}}
+      ]
+    },
+    {
+      "name": "partial_cross_dock_atp_and_atomic_rejections",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "STANDARD", "credit_limit": 500}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Cocoa", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-BO", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 50, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1"}, "expect_ok": true},
+        {
+          "request": {"op": "receive_cross_dock", "grn_id": "GRN-1", "spo_id": "SPO-1", "quantity": 20, "unit": "EACH", "target_po_id": "PO-BO"},
+          "expect_ok": true,
+          "expect_data": {"grn_id": "GRN-1", "spo_id": "SPO-1", "dc_id": "DC-1", "sku_id": "SKU-1", "target_po_id": "PO-BO", "staged_po_id": "PO-BO-CD-1", "staged_each": 20, "remaining_backorder_each": 30, "spo_status": "PARTIALLY_RECEIVED"}
+        },
+        {
+          "request": {"op": "get_cross_dock_atp", "dc_id": "DC-1", "sku_id": "SKU-1", "as_of_date": "2026-12-01"},
+          "expect_ok": true,
+          "expect_data": {"dc_id": "DC-1", "sku_id": "SKU-1", "as_of_date": "2026-12-01", "available_each": 0, "staged_each": 20, "inbound_dock_each": 0, "net_atp_each": 0}
+        },
+        {"request": {"op": "receive_cross_dock", "grn_id": "GRN-1", "spo_id": "SPO-1", "quantity": 10, "unit": "EACH", "target_po_id": "PO-BO"}, "expect_ok": false},
+        {"request": {"op": "receive_cross_dock", "grn_id": "GRN-OVER", "spo_id": "SPO-1", "quantity": 31, "unit": "EACH", "target_po_id": "PO-BO"}, "expect_ok": false},
+        {
+          "request": {"op": "receive_cross_dock", "grn_id": "GRN-2", "spo_id": "SPO-1", "quantity": 30, "unit": "EACH", "target_po_id": "PO-BO"},
+          "expect_ok": true,
+          "expect_data": {"grn_id": "GRN-2", "spo_id": "SPO-1", "dc_id": "DC-1", "sku_id": "SKU-1", "target_po_id": "PO-BO", "staged_po_id": "PO-BO", "staged_each": 30, "remaining_backorder_each": 0, "spo_status": "RECEIVED"}
+        },
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1", "quantity_each": 50}}
+      ]
+    },
+    {
+      "name": "cross_dock_rejects_when_credit_exhausted",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "Hub", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "STANDARD", "credit_limit": 200}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Tea", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-2", "name": "Milk", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-BO", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-2", "dc_id": "DC-1", "sku_id": "SKU-2", "quantity": 10, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-USE", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-2", "quantity": 10, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 2, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "acknowledge_supplier_po", "spo_id": "SPO-1"}, "expect_ok": true},
+        {"request": {"op": "receive_cross_dock", "grn_id": "GRN-CR", "spo_id": "SPO-1", "quantity": 15, "unit": "EACH", "target_po_id": "PO-BO"}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:OUTBOUND_STAGING", "sku_id": "SKU-1", "quantity_each": 0}}
+      ]
+    }
+  ]
+}

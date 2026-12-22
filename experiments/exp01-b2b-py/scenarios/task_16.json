@@ -1,0 +1,106 @@
+{
+  "task_id": "task_16",
+  "title": "Order Multiples, MOQ & Supplier Case Rules",
+  "scenarios": [
+    {
+      "name": "order_multiple_split_fair_share_fefo_and_moq",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Alpha"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Beta"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "North", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Flag", "tier": "FLAGSHIP", "credit_limit": 10000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-2", "name": "Out", "tier": "OUTLET", "credit_limit": 10000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Pasta", "supplier_id": "SUP-1", "units_per_case": 6, "cases_per_pallet": 4}, "expect_ok": true},
+        {"request": {"op": "register_vendor_pack", "sku_id": "SKU-1", "supplier_id": "SUP-2", "units_per_case": 10, "cases_per_pallet": 2}, "expect_ok": true},
+        {
+          "request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "order_multiple_each": 12, "supplier_id": "SUP-1", "moq_each": 24},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-1", "order_multiple_each": 12, "supplier_moqs": {"SUP-1": 24}}
+        },
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-LOW", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 18, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-ODD-CASE", "supplier_id": "SUP-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 15, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-OK1", "supplier_id": "SUP-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 24, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "create_supplier_po", "spo_id": "SPO-OK2", "supplier_id": "SUP-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 30, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-BAD-MULT", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 2, "lines": [{"sku_id": "SKU-1", "quantity": 15, "unit": "EACH"}]}, "expect_ok": false},
+        {
+          "request": {"op": "submit_po", "po_id": "PO-SPLIT", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 2, "allow_split": true, "lines": [{"sku_id": "SKU-1", "quantity": 36, "unit": "EACH"}]},
+          "expect_ok": true,
+          "expect_data": {"po_id": "PO-SPLIT", "store_id": "ST-1", "dc_id": "DC-1", "status": "SPLIT", "total_cost": 48, "children": ["PO-SPLIT-A", "PO-SPLIT-B"], "lines": [{"sku_id": "SKU-1", "quantity_each": 36}]}
+        },
+        {"request": {"op": "get_po", "po_id": "PO-SPLIT-B"}, "expect_ok": true, "expect_data": {"po_id": "PO-SPLIT-B", "store_id": "ST-1", "dc_id": "DC-1", "status": "BACKORDERED", "total_cost": 24, "lines": [{"sku_id": "SKU-1", "quantity_each": 12}]}},
+        {"request": {"op": "stock_in", "movement_id": "M-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 24, "unit": "EACH"}, "expect_ok": true},
+        {
+          "request": {
+            "op": "allocate_fair_share",
+            "allocation_id": "AL-MULT",
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "requests": [
+              {"store_id": "ST-1", "quantity": 24, "unit": "EACH"},
+              {"store_id": "ST-2", "quantity": 24, "unit": "EACH"}
+            ]
+          },
+          "expect_ok": true,
+          "expect_data": {
+            "allocation_id": "AL-MULT",
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "total_allocated_each": 24,
+            "allocations": [
+              {"store_id": "ST-1", "tier": "FLAGSHIP", "requested_each": 24, "allocated_each": 24},
+              {"store_id": "ST-2", "tier": "OUTLET", "requested_each": 24, "allocated_each": 0}
+            ]
+          }
+        },
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 6}},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH", "expiry_date": "2027-01-01"}, "expect_ok": true},
+        {"request": {"op": "receive_lot", "lot_id": "LOT-2", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 14, "unit": "EACH", "expiry_date": "2027-02-01"}, "expect_ok": true},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-FEFO-BAD", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 15, "unit": "EACH", "unit_price": 1, "as_of_date": "2026-12-01"}, "expect_ok": false},
+        {
+          "request": {"op": "reserve_fefo_po", "po_id": "PO-FEFO-OK", "store_id": "ST-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 24, "unit": "EACH", "unit_price": 1, "as_of_date": "2026-12-01"},
+          "expect_ok": true,
+          "expect_data": {
+            "po_id": "PO-FEFO-OK",
+            "store_id": "ST-1",
+            "dc_id": "DC-1",
+            "sku_id": "SKU-1",
+            "status": "RESERVED",
+            "total_cost": 24,
+            "quantity_each": 24,
+            "lot_allocations": [
+              {"lot_id": "LOT-1", "expiry_date": "2027-01-01", "quantity_each": 10},
+              {"lot_id": "LOT-2", "expiry_date": "2027-02-01", "quantity_each": 14}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "order_rules_validation_and_atomic_rejection",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Alpha"}, "expect_ok": true},
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-2", "name": "Unlinked"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "North", "region": "EU"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Main", "tier": "STANDARD", "credit_limit": 5000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Oil", "supplier_id": "SUP-1", "units_per_case": 6, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "set_sku_order_rules", "sku_id": "SKU-1"}, "expect_ok": false},
+        {"request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "order_multiple_each": 0}, "expect_ok": false},
+        {"request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "supplier_id": "SUP-1"}, "expect_ok": false},
+        {"request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "supplier_id": "SUP-2", "moq_each": 12}, "expect_ok": false},
+        {"request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "order_multiple_each": 6}, "expect_ok": true},
+        {
+          "request": {"op": "set_sku_order_rules", "sku_id": "SKU-1", "supplier_id": "SUP-1", "moq_each": 12},
+          "expect_ok": true,
+          "expect_data": {"sku_id": "SKU-1", "order_multiple_each": 6, "supplier_moqs": {"SUP-1": 12}}
+        },
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 18, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "allocate_fair_share", "allocation_id": "AL-BAD", "dc_id": "DC-1", "sku_id": "SKU-1", "requests": [{"store_id": "ST-1", "quantity": 10, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-AGG", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 1, "lines": [{"sku_id": "SKU-1", "quantity": 2, "unit": "EACH"}, {"sku_id": "SKU-1", "quantity": 4, "unit": "EACH"}]}, "expect_ok": true},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 12}}
+      ]
+    }
+  ]
+}
