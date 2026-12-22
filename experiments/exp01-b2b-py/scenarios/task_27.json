@@ -1,0 +1,85 @@
+{
+  "task_id": "task_27",
+  "scenarios": [
+    {
+      "name": "deterministic_seeded_batch_order",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "S1", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item", "supplier_id": "SUP-1", "units_per_case": 5, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {
+          "request": {
+            "op": "submit_batch",
+            "batch_id": "B-1",
+            "seed": 42,
+            "requests": [
+              {"op": "submit_po", "po_id": "PO-0", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]},
+              {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]},
+              {"op": "submit_po", "po_id": "PO-2", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}
+            ]
+          },
+          "expect_ok": true,
+          "expect_data": {
+            "batch_id": "B-1",
+            "seed": 42,
+            "total": 3,
+            "succeeded": 3,
+            "failed": 0,
+            "execution_order": [1, 2, 0],
+            "results": [
+              {"index": 1, "ok": true, "response": {"ok": true, "data": {"po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 50, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}}},
+              {"index": 2, "ok": true, "response": {"ok": true, "data": {"po_id": "PO-2", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 50, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}}},
+              {"index": 0, "ok": true, "response": {"ok": true, "data": {"po_id": "PO-0", "store_id": "ST-1", "dc_id": "DC-1", "status": "RESERVED", "total_cost": 50, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}}}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "contended_batch_no_over_allocation",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "D1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "S1", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-2", "name": "S2", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item", "supplier_id": "SUP-1", "units_per_case": 5, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}, "expect_ok": true},
+        {
+          "request": {
+            "op": "submit_batch",
+            "batch_id": "B-2",
+            "seed": 42,
+            "requests": [
+              {"op": "submit_po", "po_id": "PO-0", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]},
+              {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-2", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]},
+              {"op": "submit_po", "po_id": "PO-2", "store_id": "ST-1", "dc_id": "DC-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}
+            ]
+          },
+          "expect_ok": true
+        },
+        {"request": {"op": "get_po", "po_id": "PO-1"}, "expect_ok": true},
+        {"request": {"op": "get_po", "po_id": "PO-2"}, "expect_ok": true},
+        {"request": {"op": "get_po", "po_id": "PO-0"}, "expect_ok": false, "expect_error_code": "NOT_FOUND"},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:RESERVED", "sku_id": "SKU-1", "quantity_each": 10}}
+      ]
+    },
+    {
+      "name": "batch_validation_and_permissions",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "submit_batch", "batch_id": "B-AUTH", "seed": 1, "requests": [{"op": "get_clock"}], "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false, "expect_error_code": "FORBIDDEN"},
+        {"request": {"op": "submit_batch", "batch_id": "B-EMPTY", "seed": 1, "requests": []}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "submit_batch", "batch_id": "B-SEED", "seed": true, "requests": [{"op": "get_clock"}]}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "submit_batch", "batch_id": "B-NEST", "seed": 1, "requests": [{"op": "submit_batch", "batch_id": "INNER", "seed": 1, "requests": [{"op": "get_clock"}]}]}, "expect_ok": false, "expect_error_code": "VALIDATION"},
+        {"request": {"op": "submit_batch", "batch_id": "B-OK", "seed": 1, "requests": [{"op": "get_clock"}]}, "expect_ok": true},
+        {"request": {"op": "submit_batch", "batch_id": "B-OK", "seed": 1, "requests": [{"op": "get_clock"}]}, "expect_ok": false, "expect_error_code": "CONFLICT"}
+      ]
+    }
+  ]
+}

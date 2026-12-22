@@ -1,0 +1,78 @@
+{
+  "task_id": "task_25",
+  "scenarios": [
+    {
+      "name": "same_region_dc_transfer_lifecycle_and_conservation",
+      "supersedes": ["task_09:inter_dc_transfer_lifecycle_and_conservation"],
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "Acme"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-1", "name": "East1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-2", "name": "East2", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Salt", "supplier_id": "SUP-1", "units_per_case": 10, "cases_per_pallet": 5}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "MV-1", "dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 5, "unit": "CASE"}, "expect_ok": true},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-SAME", "from_dc_id": "DC-1", "to_dc_id": "DC-1", "sku_id": "SKU-1", "quantity": 1, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-OVER", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 60, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity": 2, "unit": "CASE"}, "expect_ok": true, "expect_data": {"transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity_each": 20, "status": "IN_TRANSIT"}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-1:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 30}},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1", "quantity_each": 20}},
+        {"request": {"op": "complete_dc_transfer", "transfer_id": "TR-1"}, "expect_ok": true, "expect_data": {"transfer_id": "TR-1", "from_dc_id": "DC-1", "to_dc_id": "DC-2", "sku_id": "SKU-1", "quantity_each": 20, "status": "COMPLETED"}},
+        {"request": {"op": "complete_dc_transfer", "transfer_id": "TR-1"}, "expect_ok": false},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT_INTER_DC", "sku_id": "SKU-1", "quantity_each": 0}},
+        {"request": {"op": "get_balance", "bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "DC:DC-2:AVAILABLE", "sku_id": "SKU-1", "quantity_each": 20}}
+      ]
+    },
+    {
+      "name": "regional_routing_restrictions_and_override",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-E", "name": "East", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-W", "name": "West", "region": "WEST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "Store1", "tier": "STANDARD", "credit_limit": 1000}, "expect_ok": true},
+        {"request": {"op": "set_store_region", "store_id": "ST-1", "region": "EAST"}, "expect_ok": true, "expect_data": {"store_id": "ST-1", "region": "EAST"}},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item", "supplier_id": "SUP-1", "units_per_case": 5, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-W", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-2", "dc_id": "DC-E", "sku_id": "SKU-1", "quantity": 10, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "set_store_dc_affinity", "store_id": "ST-1", "dc_priority": ["DC-W", "DC-E"]}, "expect_ok": true},
+        {"request": {"op": "submit_po", "po_id": "PO-1", "store_id": "ST-1", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-1", "store_id": "ST-1", "dc_id": "DC-E", "status": "RESERVED", "total_cost": 50, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}},
+        {"request": {"op": "submit_po", "po_id": "PO-X1", "store_id": "ST-1", "dc_id": "DC-W", "unit_price": 10, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "submit_po", "po_id": "PO-X2", "store_id": "ST-1", "dc_id": "DC-W", "unit_price": 10, "allow_cross_region": true, "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true, "expect_data": {"po_id": "PO-X2", "store_id": "ST-1", "dc_id": "DC-W", "status": "RESERVED", "total_cost": 50, "lines": [{"sku_id": "SKU-1", "quantity_each": 5}]}},
+        {"request": {"op": "submit_po", "po_id": "PO-X3", "store_id": "ST-1", "dc_id": "DC-W", "unit_price": 10, "allow_cross_region": "yes", "lines": [{"sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "allocate_fair_share", "allocation_id": "A-BAD", "dc_id": "DC-W", "sku_id": "SKU-1", "requests": [{"store_id": "ST-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": false},
+        {"request": {"op": "allocate_fair_share", "allocation_id": "A-OK", "dc_id": "DC-W", "sku_id": "SKU-1", "allow_cross_region": true, "requests": [{"store_id": "ST-1", "quantity": 5, "unit": "EACH"}]}, "expect_ok": true}
+      ]
+    },
+    {
+      "name": "region_transfer_two_phase_and_summary",
+      "check_ledger_invariants": true,
+      "steps": [
+        {"request": {"op": "register_supplier", "supplier_id": "SUP-1", "name": "S1"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-E1", "name": "E1", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-E2", "name": "E2", "region": "EAST"}, "expect_ok": true},
+        {"request": {"op": "register_dc", "dc_id": "DC-W1", "name": "W1", "region": "WEST"}, "expect_ok": true},
+        {"request": {"op": "register_store", "store_id": "ST-1", "name": "S1", "tier": "STANDARD", "credit_limit": 500}, "expect_ok": true},
+        {"request": {"op": "set_store_region", "store_id": "ST-1", "region": "EAST", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false},
+        {"request": {"op": "set_store_region", "store_id": "ST-1", "region": "EAST", "actor": {"type": "ADMIN", "id": "AD-1"}}, "expect_ok": true},
+        {"request": {"op": "register_sku", "sku_id": "SKU-1", "name": "Item", "supplier_id": "SUP-1", "units_per_case": 5, "cases_per_pallet": 2}, "expect_ok": true},
+        {"request": {"op": "stock_in", "movement_id": "M-1", "dc_id": "DC-E1", "sku_id": "SKU-1", "quantity": 20, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "initiate_dc_transfer", "transfer_id": "T-BAD", "from_dc_id": "DC-E1", "to_dc_id": "DC-W1", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "initiate_region_transfer", "transfer_id": "RT-SAME", "from_dc_id": "DC-E1", "to_dc_id": "DC-E2", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH"}, "expect_ok": false},
+        {"request": {"op": "initiate_region_transfer", "transfer_id": "RT-AUTH", "from_dc_id": "DC-E1", "to_dc_id": "DC-W1", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH", "actor": {"type": "STORE", "id": "ST-1"}}, "expect_ok": false},
+        {"request": {"op": "initiate_region_transfer", "transfer_id": "RT-1", "from_dc_id": "DC-E1", "to_dc_id": "DC-W1", "sku_id": "SKU-1", "quantity": 8, "unit": "EACH", "actor": {"type": "WMS", "id": "W-1"}}, "expect_ok": true, "expect_data": {"transfer_id": "RT-1", "from_dc_id": "DC-E1", "to_dc_id": "DC-W1", "from_region": "EAST", "to_region": "WEST", "sku_id": "SKU-1", "quantity_each": 8, "status": "IN_TRANSIT"}},
+        {"request": {"op": "get_balance", "bucket": "IN_TRANSIT_REGION:DC-E1:DC-W1", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"bucket": "IN_TRANSIT_REGION:DC-E1:DC-W1", "sku_id": "SKU-1", "quantity_each": 8}},
+        {"request": {"op": "get_region_summary", "region": "EAST", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"region": "EAST", "sku_id": "SKU-1", "dc_available_each": 12, "dc_reserved_each": 0, "in_transit_outbound_each": 8, "in_transit_inbound_each": 0}},
+        {"request": {"op": "get_region_summary", "region": "WEST", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"region": "WEST", "sku_id": "SKU-1", "dc_available_each": 0, "dc_reserved_each": 0, "in_transit_outbound_each": 0, "in_transit_inbound_each": 8}},
+        {"request": {"op": "inject_balance_drift", "bucket": "DC:DC-W1:AVAILABLE", "sku_id": "SKU-1", "delta_each": 1}, "expect_ok": true},
+        {"request": {"op": "reconcile_sku", "dc_id": "DC-W1", "sku_id": "SKU-1"}, "expect_ok": true},
+        {"request": {"op": "complete_region_transfer", "transfer_id": "RT-1"}, "expect_ok": false},
+        {"request": {"op": "rebuild_projection", "dc_id": "DC-W1", "sku_id": "SKU-1"}, "expect_ok": true},
+        {"request": {"op": "complete_region_transfer", "transfer_id": "RT-1", "actor": {"type": "WMS", "id": "W-1"}}, "expect_ok": true, "expect_data": {"transfer_id": "RT-1", "from_dc_id": "DC-E1", "to_dc_id": "DC-W1", "from_region": "EAST", "to_region": "WEST", "sku_id": "SKU-1", "quantity_each": 8, "status": "COMPLETED"}},
+        {"request": {"op": "get_region_summary", "region": "WEST", "sku_id": "SKU-1"}, "expect_ok": true, "expect_data": {"region": "WEST", "sku_id": "SKU-1", "dc_available_each": 8, "dc_reserved_each": 0, "in_transit_outbound_each": 0, "in_transit_inbound_each": 0}},
+        {"request": {"op": "receive_lot", "lot_id": "L-1", "dc_id": "DC-W1", "sku_id": "SKU-1", "expiry_date": "2027-01-01", "quantity": 5, "unit": "EACH"}, "expect_ok": true},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-F1", "store_id": "ST-1", "dc_id": "DC-W1", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH", "unit_price": 10, "as_of_date": "2026-06-01"}, "expect_ok": false},
+        {"request": {"op": "reserve_fefo_po", "po_id": "PO-F2", "store_id": "ST-1", "dc_id": "DC-W1", "sku_id": "SKU-1", "quantity": 5, "unit": "EACH", "unit_price": 10, "as_of_date": "2026-06-01", "allow_cross_region": true}, "expect_ok": true}
+      ]
+    }
+  ]
+}

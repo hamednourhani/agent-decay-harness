@@ -24,6 +24,12 @@ _ADMIN_ONLY_OPS = {
     "record_store_discrepancy_receipt",
     "set_supplier_credit",
     "ack_outbox",
+    "set_store_region",
+    "submit_batch",
+    "set_allocation_policy",
+    "discontinue_sku",
+    "set_substitution",
+    "recall_lot",
 }
 
 _WMS_OPS = {
@@ -35,12 +41,15 @@ _WMS_OPS = {
     "quarantine_expired_lots",
     "initiate_dc_transfer",
     "complete_dc_transfer",
+    "initiate_region_transfer",
+    "complete_region_transfer",
     "submit_cycle_count",
 }
 
 _STORE_OPS = {
     "submit_po",
     "reserve_fefo_po",
+    "place_order",
     "cancel_po",
     "amend_po",
     "ingest_store_receipt",
@@ -72,6 +81,10 @@ _READ_OPS = {
     "get_movement_meta",
     "get_balance_as_of",
     "trace_movement",
+    "get_region_summary",
+    "get_allocation_policy",
+    "get_substitutable_atp",
+    "get_lot_trace",
 }
 
 

@@ -43,6 +43,7 @@ class RefState:
         self.suppliers: dict[str, dict[str, Any]] = {}
         self.dcs: dict[str, dict[str, Any]] = {}
         self.stores: dict[str, dict[str, Any]] = {}
+        self.store_regions: dict[str, str] = {}
         self.credit_used: dict[tuple[str, str], int] = {}
         self.supplier_credit_limits: dict[tuple[str, str], int] = {}
         self.affinities: dict[str, list[str]] = {}
@@ -63,11 +64,19 @@ class RefState:
         self.grns: set[str] = set()
         self.wms_by_event: dict[str, dict[str, Any]] = {}
         self.wms_by_key: dict[str, dict[str, Any]] = {}
+        self.wms_records: dict[str, tuple[str, str, str, str]] = {}
         self.rcp_by_event: dict[str, dict[str, Any]] = {}
         self.rcp_by_key: dict[str, dict[str, Any]] = {}
+        self.rcp_records: dict[str, tuple[str, str, str, str]] = {}
         self.disc_receipts: set[str] = set()
         self.rmas: dict[str, dict[str, Any]] = {}
         self.transfers: dict[str, dict[str, Any]] = {}
+        self.region_transfers: dict[str, dict[str, Any]] = {}
+        self.batches: set[str] = set()
+        self.allocation_policies: dict[str, str] = {"GLOBAL": "ALL_OR_NOTHING"}
+        self.discontinued_skus: dict[str, str | None] = {}
+        self.substitutions: dict[str, list[dict[str, Any]]] = {}
+        self.store_lot_on_hand: dict[tuple[str, str], int] = {}
         self.allocs: dict[str, dict[str, Any]] = {}
         self.lots: dict[str, dict[str, Any]] = {}
         self.cycle_counts: set[str] = set()

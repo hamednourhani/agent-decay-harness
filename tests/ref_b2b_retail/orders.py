@@ -107,18 +107,29 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         po_id, sid, dc_id = req.get("po_id"), req.get("store_id"), req.get("dc_id")
         price, lines = req.get("unit_price"), req.get("lines")
         allow_split = req.get("allow_split", False)
+        allow_cross_region = req.get("allow_cross_region", False)
+        allow_substitution = req.get("allow_substitution", False)
         ttl_days = req.get("ttl_days")
         if type(allow_split) is not bool:
-            return err("BAD", "allow_split must be bool")
+            return err("VALIDATION", "allow_split must be bool")
+        if type(allow_cross_region) is not bool:
+            return err("VALIDATION", "allow_cross_region must be bool")
+        if type(allow_substitution) is not bool:
+            return err("VALIDATION", "allow_substitution must be bool")
         if ttl_days is not None and (not is_int(ttl_days) or int(ttl_days) < 1 or st.clock is None):
-            return err("BAD", "invalid ttl_days or unset clock")
-        if not is_str(po_id) or po_id in st.pos or not is_str(sid) or sid not in st.stores:
-            return err("BAD", "bad po")
+            return err("VALIDATION", "invalid ttl_days or unset clock")
+        if not is_str(po_id) or not is_str(sid):
+            return err("VALIDATION", "bad po")
+        if po_id in st.pos:
+            return err("CONFLICT", "duplicate po_id")
+        if sid not in st.stores:
+            return err("NOT_FOUND", "unknown store")
         if not is_int(price) or int(price) < 0 or not isinstance(lines, list) or not lines:  # type: ignore[arg-type]
-            return err("BAD", "bad price/lines")
+            return err("VALIDATION", "bad price/lines")
         p_int = int(price)  # type: ignore[arg-type]
         sid_s = str(sid)
         po_s = str(po_id)
+        store_region = st.store_regions.get(sid_s)
 
         agg: dict[str, int] = {}
         full_sup_costs: dict[str, int] = {}
@@ -134,21 +145,29 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
             agg[sk] = agg.get(sk, 0) + each
             full_sup_costs[sup] = full_sup_costs.get(sup, 0) + each * p_int
             sku_sup_map.setdefault(sk, sup)
+        for sk in agg:
+            if sk in st.discontinued_skus and not allow_substitution:
+                return err("INVALID_STATE", f"sku {sk} discontinued")
         for sk, q in agg.items():
             if q % st.order_multiple(sk) != 0:
                 return err("MULTIPLE", "not a multiple")
-        for sup, amt in full_sup_costs.items():
-            if st.credit_used_for(sid_s, sup) + amt > st.credit_limit_for(sid_s, sup):
-                return err("CREDIT", f"exceeds credit for {sup}")
+        if not allow_substitution:
+            for sup, amt in full_sup_costs.items():
+                if st.credit_used_for(sid_s, sup) + amt > st.credit_limit_for(sid_s, sup):
+                    return err("INSUFFICIENT_CREDIT", f"exceeds credit for {sup}")
 
         if dc_id is None:
             prio = st.affinities.get(sid_s)
             if not prio:
-                return err("NO_AFFINITY", "no affinity")
+                return err("VALIDATION", "no affinity")
+            eligible_prio = [
+                cand for cand in prio
+                if allow_cross_region or store_region is None or st.dcs[cand]["region"] == store_region
+            ]
             chosen = None
             if allow_split:
                 best_fulfill = -1
-                for cand in prio:
+                for cand in eligible_prio:
                     if any((cand, sk) in st.frozen for sk in agg):
                         continue
                     fulfill = 0
@@ -160,27 +179,103 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
                         best_fulfill = fulfill
                         chosen = cand
             else:
-                for cand in prio:
+                for cand in eligible_prio:
                     if any((cand, sk) in st.frozen for sk in agg):
                         continue
                     if all(st.mat_bal.get((f"DC:{cand}:AVAILABLE", sk), 0) >= q for sk, q in agg.items()):
                         chosen = cand
                         break
             if chosen is None:
-                return err("NO_DC", "no eligible dc")
+                return err("INSUFFICIENT_STOCK", "no eligible dc")
             dc_id = chosen
         elif not is_str(dc_id) or dc_id not in st.dcs:
-            return err("BAD", "bad dc")
+            return err("NOT_FOUND", "bad dc")
         dc_s = str(dc_id)
+        if not allow_cross_region and store_region is not None and st.dcs[dc_s]["region"] != store_region:
+            return err("VALIDATION", "cross-region dc not allowed")
         if any((dc_s, sk) in st.frozen for sk in agg):
             return err("FROZEN", "sku frozen")
         expires_at = add_days(st.clock, int(ttl_days)) if (ttl_days is not None and st.clock) else None
         full_cost = sum(agg.values()) * p_int
         st.ctx_cause_id = po_s
 
+        if not allow_split and allow_substitution:
+            reserved_plan: dict[str, int] = {}
+            sub_records: list[dict[str, Any]] = []
+            plan_sup_costs: dict[str, int] = {}
+            plan_sku_sup: dict[str, str] = {}
+            for sk, q in agg.items():
+                rem_equiv = q
+                if sk not in st.discontinued_skus and (dc_s, sk) not in st.frozen:
+                    m_orig = st.order_multiple(sk)
+                    avail_orig = max(0, st.mat_bal.get((f"DC:{dc_s}:AVAILABLE", sk), 0))
+                    take_orig = (min(avail_orig, rem_equiv) // m_orig) * m_orig
+                    if take_orig > 0:
+                        reserved_plan[sk] = reserved_plan.get(sk, 0) + take_orig
+                        sup = sku_sup_map[sk]
+                        plan_sup_costs[sup] = plan_sup_costs.get(sup, 0) + take_orig * p_int
+                        plan_sku_sup[sk] = sup
+                        rem_equiv -= take_orig
+                if rem_equiv > 0:
+                    for sub in st.substitutions.get(sk, []):
+                        if rem_equiv == 0:
+                            break
+                        sub_sk = sub["sku_id"]
+                        ratio = sub["ratio"]
+                        if sub_sk in st.discontinued_skus or (dc_s, sub_sk) in st.frozen:
+                            continue
+                        avail_sub = max(0, st.mat_bal.get((f"DC:{dc_s}:AVAILABLE", sub_sk), 0)) - reserved_plan.get(sub_sk, 0)
+                        max_eq = min(rem_equiv, max(0, avail_sub) // ratio)
+                        m_sub = st.order_multiple(sub_sk)
+                        take_eq = max_eq
+                        while take_eq > 0 and (take_eq * ratio) % m_sub != 0:
+                            take_eq -= 1
+                        if take_eq > 0:
+                            take_sub = take_eq * ratio
+                            reserved_plan[sub_sk] = reserved_plan.get(sub_sk, 0) + take_sub
+                            sup = st.skus[sub_sk]["supplier_id"]
+                            plan_sup_costs[sup] = plan_sup_costs.get(sup, 0) + take_eq * p_int
+                            plan_sku_sup[sub_sk] = sup
+                            sub_records.append({
+                                "original_sku_id": sk,
+                                "substitute_sku_id": sub_sk,
+                                "original_equiv_each": take_eq,
+                                "substitute_each": take_sub,
+                            })
+                            rem_equiv -= take_eq
+                if rem_equiv > 0:
+                    return err("INSUFFICIENT_STOCK", f"insufficient stock including substitutes for {sk}")
+            for sup, amt in plan_sup_costs.items():
+                if st.credit_used_for(sid_s, sup) + amt > st.credit_limit_for(sid_s, sup):
+                    return err("INSUFFICIENT_CREDIT", f"exceeds credit for {sup}")
+            for rsk, rqty in reserved_plan.items():
+                append_movement(st, st.next_mv(), f"DC:{dc_s}:AVAILABLE", f"DC:{dc_s}:RESERVED", rsk, rqty)
+            for sup, amt in plan_sup_costs.items():
+                st.charge_credit(sid_s, sup, amt)
+            rec = {
+                "po_id": po_s,
+                "store_id": sid_s,
+                "dc_id": dc_s,
+                "status": "RESERVED",
+                "total_cost": full_cost,
+                "lines": [{"sku_id": rsk, "quantity_each": rqty} for rsk, rqty in reserved_plan.items()],
+            }
+            st.pos[po_s] = rec
+            st.po_order.append(po_s)
+            st.po_meta[po_s] = {
+                "unit_price": p_int,
+                "expires_at": expires_at,
+                "parent_id": None,
+                "fefo": False,
+                "supplier_costs": dict(plan_sup_costs),
+                "sku_supplier": dict(plan_sku_sup),
+            }
+            st.emit("PO_RESERVED", po_s, sid_s, dc_s, None, sum(reserved_plan.values()), full_cost)
+            return ok({**rec, "substitutions": sub_records})
+
         if not allow_split:
             if any(st.mat_bal.get((f"DC:{dc_s}:AVAILABLE", sk), 0) < q for sk, q in agg.items()):
-                return err("ATP", "insufficient stock")
+                return err("INSUFFICIENT_STOCK", "insufficient stock")
             for sk, q in agg.items():
                 append_movement(st, st.next_mv(), f"DC:{dc_s}:AVAILABLE", f"DC:{dc_s}:RESERVED", sk, q)
             for sup, amt in full_sup_costs.items():
@@ -341,13 +436,15 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
 
     if op == "cancel_po":
         po_id, reason = req.get("po_id"), req.get("reason")
-        if not is_str(po_id) or not is_str(reason) or po_id not in st.pos:
-            return err("BAD", "bad cancel")
+        if not is_str(po_id) or not is_str(reason):
+            return err("VALIDATION", "bad cancel")
+        if po_id not in st.pos:
+            return err("NOT_FOUND", "missing po")
         po_s = str(po_id)
         po = st.pos[po_s]
         allowed = {"RESERVED", "STAGED", "BACKORDERED", "SPLIT", "PARTIALLY_CANCELLED"}
         if po["status"] not in allowed:
-            return err("BAD_STATE", "cannot cancel")
+            return err("INVALID_STATE", "cannot cancel")
         if po["status"] in {"SPLIT", "PARTIALLY_CANCELLED"}:
             children = po.get("children", [])
             for cid in children:
@@ -427,12 +524,19 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
 
     if op == "allocate_fair_share":
         aid, did, sku_id, reqs = req.get("allocation_id"), req.get("dc_id"), req.get("sku_id"), req.get("requests")
+        allow_cross_region = req.get("allow_cross_region", False)
+        policy = req.get("policy", "TIER_WEIGHTED")
         ttl_days = req.get("ttl_days")
+        if policy not in {"TIER_WEIGHTED", "PROPORTIONAL_TO_CONSUMPTION"}:
+            return err("VALIDATION", "invalid fair_share policy")
+        if type(allow_cross_region) is not bool:
+            return err("VALIDATION", "allow_cross_region must be bool")
         if ttl_days is not None and (not is_int(ttl_days) or int(ttl_days) < 1 or st.clock is None):
-            return err("BAD", "invalid ttl_days or unset clock")
+            return err("VALIDATION", "invalid ttl_days or unset clock")
         if not is_str(aid) or aid in st.allocs or did not in st.dcs or sku_id not in st.skus or not isinstance(reqs, list) or not reqs:
-            return err("BAD", "bad alloc")
+            return err("VALIDATION", "bad alloc")
         did_s, sku_s, aid_s = str(did), str(sku_id), str(aid)
+        dc_region = st.dcs[did_s]["region"]
         if (did_s, sku_s) in st.frozen:
             return err("FROZEN", "frozen")
         mult = st.order_multiple(sku_s)
@@ -440,19 +544,39 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         seen_stores = set()
         for r in reqs:
             if not isinstance(r, dict):
-                return err("BAD", "bad req")
+                return err("VALIDATION", "bad req")
             sid = r.get("store_id")
             each = st.convert(sku_s, r.get("quantity"), r.get("unit"))
             if not is_str(sid) or sid not in st.stores or sid in seen_stores or each is None:
-                return err("BAD", "bad req item")
+                return err("VALIDATION", "bad req item")
+            sreg = st.store_regions.get(str(sid))
+            if not allow_cross_region and sreg is not None and sreg != dc_region:
+                return err("VALIDATION", "cross-region store not allowed")
             if each % mult != 0:
-                return err("MULTIPLE", "not a multiple")
+                return err("VALIDATION", "not a multiple")
             seen_stores.add(str(sid))
             parsed.append((str(sid), st.stores[str(sid)]["tier"], each))
         avail = max(0, st.mat_bal.get((f"DC:{did_s}:AVAILABLE", sku_s), 0))
         pool_units = avail // mult
         req_units = {sid: q // mult for sid, _, q in parsed}
         tier_map = {sid: t for sid, t, _ in parsed}
+        if policy == "PROPORTIONAL_TO_CONSUMPTION":
+            as_of = st.resolve_as_of(req.get("as_of_date"), required=True)
+            if not as_of:
+                return err("VALIDATION", "missing as_of_date for proportional policy")
+            window_start = add_days(as_of, -6)
+            weight_map = {
+                sid: max(
+                    1,
+                    sum(
+                        cq for (cs, ck, cd), cq in st.consumption.items()
+                        if cs == sid and ck == sku_s and window_start <= cd <= as_of
+                    ),
+                )
+                for sid, _, _ in parsed
+            }
+        else:
+            weight_map = {sid: TIERS[tier_map[sid]] for sid, _, _ in parsed}
         alloc_units = {sid: 0 for sid, _, _ in parsed}
         if sum(req_units.values()) <= pool_units:
             alloc_units = dict(req_units)
@@ -462,8 +586,8 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
                 active = [sid for sid, _, _ in parsed if alloc_units[sid] < req_units[sid]]
                 if not active:
                     break
-                wsum = sum(TIERS[tier_map[s]] for s in active)
-                adds = {s: min(req_units[s] - alloc_units[s], (rem * TIERS[tier_map[s]]) // wsum) for s in active}
+                wsum = sum(weight_map[s] for s in active)
+                adds = {s: min(req_units[s] - alloc_units[s], (rem * weight_map[s]) // wsum) for s in active}
                 sadd = sum(adds.values())
                 if sadd == 0:
                     break
@@ -474,7 +598,7 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
                 active = [sid for sid, _, _ in parsed if alloc_units[sid] < req_units[sid]]
                 if not active:
                     break
-                active.sort(key=lambda s: (-TIERS[tier_map[s]], s))
+                active.sort(key=lambda s: (-weight_map[s], s))
                 for s in active:
                     if rem == 0:
                         break
@@ -522,30 +646,38 @@ def handle_orders(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
     if op == "reserve_fefo_po":
         po_id, sid, did, sku_id = req.get("po_id"), req.get("store_id"), req.get("dc_id"), req.get("sku_id")
         price = req.get("unit_price")
+        allow_cross_region = req.get("allow_cross_region", False)
         ttl_days = req.get("ttl_days")
+        if type(allow_cross_region) is not bool:
+            return err("VALIDATION", "allow_cross_region must be bool")
         as_of = st.resolve_as_of(req.get("as_of_date"), required=True)
         if ttl_days is not None and (not is_int(ttl_days) or int(ttl_days) < 1 or st.clock is None):
-            return err("BAD", "invalid ttl_days or unset clock")
+            return err("VALIDATION", "invalid ttl_days or unset clock")
         each = st.convert(sku_id, req.get("quantity"), req.get("unit"))
         if not is_str(po_id) or po_id in st.pos or sid not in st.stores or did not in st.dcs or each is None or not is_int(price) or int(price) < 0 or not as_of:  # type: ignore[arg-type]
-            return err("BAD", "bad fefo po")
+            return err("VALIDATION", "bad fefo po")
         did_s, sku_s, sid_s, po_s = str(did), str(sku_id), str(sid), str(po_id)
+        if sku_s in st.discontinued_skus:
+            return err("INVALID_STATE", f"sku {sku_s} discontinued")
+        store_region = st.store_regions.get(sid_s)
+        if not allow_cross_region and store_region is not None and st.dcs[did_s]["region"] != store_region:
+            return err("VALIDATION", "cross-region dc not allowed")
         if each % st.order_multiple(sku_s) != 0:
-            return err("MULTIPLE", "not a multiple")
+            return err("VALIDATION", "not a multiple")
         if (did_s, sku_s) in st.frozen:
             return err("FROZEN", "frozen")
         p_int = int(price)  # type: ignore[arg-type]
         total_cost = each * p_int
         sup_id = st.skus[sku_s]["supplier_id"]
         if st.credit_used_for(sid_s, sup_id) + total_cost > st.credit_limit_for(sid_s, sup_id):
-            return err("CREDIT", "credit exceeded")
+            return err("INSUFFICIENT_CREDIT", "credit exceeded")
         elig = [
             lot for lot in st.lots.values()
-            if lot["dc_id"] == did_s and lot["sku_id"] == sku_s and lot["available_each"] > 0 and lot["expiry_date"] > as_of
+            if lot["dc_id"] == did_s and lot["sku_id"] == sku_s and lot.get("status", "ACTIVE") == "ACTIVE" and lot["available_each"] > 0 and lot["expiry_date"] > as_of
         ]
         elig.sort(key=lambda x: (x["expiry_date"], x["lot_id"]))
         if sum(x["available_each"] for x in elig) < each:
-            return err("ATP", "insufficient eligible lots")
+            return err("INSUFFICIENT_STOCK", "insufficient eligible lots")
         rem = each
         allocs = []
         st.ctx_cause_id = po_s

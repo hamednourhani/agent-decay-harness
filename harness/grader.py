@@ -348,6 +348,22 @@ def _evaluate_in_process(workspace_dir: Path, scenario_files: list[Path]) -> dic
                         )
                         sc_failed = True
                         break
+                    if "expect_error_code" in step:
+                        want_code = step["expect_error_code"]
+                        got_code = err.get("code")
+                        if got_code != want_code:
+                            failures.append(
+                                {
+                                    "task_id": task_id,
+                                    "scenario": sc_name,
+                                    "step_index": idx,
+                                    "request": req,
+                                    "expected": {"ok": False, "error_code": want_code},
+                                    "actual": {"ok": False, "error_code": got_code, "message": err.get("message")},
+                                }
+                            )
+                            sc_failed = True
+                            break
                     continue
 
                 data = resp.get("data")

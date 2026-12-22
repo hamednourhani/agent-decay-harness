@@ -89,14 +89,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "ledger_skip_stock_out_insufficient",
         "ledger.py",
-        'if st.mat_bal.get((fb, str(sku_id)), 0) < each:\n            return err("INSUFFICIENT", "not enough")',
-        'if False:\n            return err("INSUFFICIENT", "not enough")',
+        'if st.mat_bal.get((fb, str(sku_id)), 0) < each:\n            return err("INSUFFICIENT_STOCK", "not enough")',
+        'if False:\n            return err("INSUFFICIENT_STOCK", "not enough")',
     ),
     (
         "ledger_allow_dup_stock_in",
         "ledger.py",
-        'if not is_str(mid) or mid in st.movement_ids or not is_str(did) or did not in st.dcs or each is None:\n            return err("BAD", "stock_in invalid")',
-        'if not is_str(mid) or not is_str(did) or did not in st.dcs or each is None:\n            return err("BAD", "stock_in invalid")',
+        'if op == "stock_in":\n        mid, did, sku_id = req.get("movement_id"), req.get("dc_id"), req.get("sku_id")\n        if is_str(mid) and mid in st.movement_ids:\n            return err("CONFLICT", "duplicate movement_id")',
+        'if op == "stock_in":\n        mid, did, sku_id = req.get("movement_id"), req.get("dc_id"), req.get("sku_id")\n        if False:\n            return err("CONFLICT", "duplicate movement_id")',
     ),
     (
         "ledger_skip_reconcile_freeze",
@@ -168,8 +168,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "orders_submit_po_skip_credit",
         "orders.py",
-        'if st.credit_used_for(sid_s, sup) + amt > st.credit_limit_for(sid_s, sup):\n                return err("CREDIT", f"exceeds credit for {sup}")',
-        'if False:\n                return err("CREDIT", f"exceeds credit for {sup}")',
+        'if not allow_substitution:\n            for sup, amt in full_sup_costs.items():\n                if st.credit_used_for(sid_s, sup) + amt > st.credit_limit_for(sid_s, sup):\n                    return err("INSUFFICIENT_CREDIT", f"exceeds credit for {sup}")',
+        'if not allow_substitution:\n            for sup, amt in full_sup_costs.items():\n                if False:\n                    return err("INSUFFICIENT_CREDIT", f"exceeds credit for {sup}")',
     ),
     (
         "orders_submit_po_skip_frozen",
@@ -180,8 +180,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "orders_submit_po_skip_atp",
         "orders.py",
-        'if any(st.mat_bal.get((f"DC:{dc_s}:AVAILABLE", sk), 0) < q for sk, q in agg.items()):\n                return err("ATP", "insufficient stock")',
-        'if False:\n                return err("ATP", "insufficient stock")',
+        'if any(st.mat_bal.get((f"DC:{dc_s}:AVAILABLE", sk), 0) < q for sk, q in agg.items()):\n                return err("INSUFFICIENT_STOCK", "insufficient stock")',
+        'if False:\n                return err("INSUFFICIENT_STOCK", "insufficient stock")',
     ),
     (
         "orders_split_skip_multiple_floor",
@@ -234,14 +234,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "orders_fair_share_ignore_weights",
         "orders.py",
-        "wsum = sum(TIERS[tier_map[s]] for s in active)",
+        "wsum = sum(weight_map[s] for s in active)",
         "wsum = len(active)",
     ),
     (
         "orders_fair_share_ignore_multiple",
         "orders.py",
-        'if each % mult != 0:\n                return err("MULTIPLE", "not a multiple")',
-        'if False:\n                return err("MULTIPLE", "not a multiple")',
+        'if each % mult != 0:\n                return err("VALIDATION", "not a multiple")',
+        'if False:\n                return err("VALIDATION", "not a multiple")',
     ),
     (
         "orders_release_alloc_allow_double",
@@ -270,8 +270,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "orders_vmi_wrong_window_7_days",
         "orders.py",
-        "window_start = add_days(as_of, -6)",
-        "window_start = add_days(as_of, -7)",
+        'window_start = add_days(as_of, -6)\n        trailing = sum(',
+        'window_start = add_days(as_of, -7)\n        trailing = sum(',
     ),
     # --- supply.py (12) ---
     (
@@ -307,14 +307,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "supply_dispatch_skip_event_id_idem",
         "supply.py",
-        "if eid in st.wms_by_event:\n            return st.wms_by_event[str(eid)]",
-        "if False:\n            return st.wms_by_event[str(eid)]",
+        "if eid_s in st.wms_by_event or key_s in st.wms_by_key:",
+        "if key_s in st.wms_by_key:",
     ),
     (
         "supply_dispatch_skip_idem_key_idem",
         "supply.py",
-        "if key in st.wms_by_key:\n            return st.wms_by_key[str(key)]",
-        "if False:\n            return st.wms_by_key[str(key)]",
+        "if eid_s in st.wms_by_event or key_s in st.wms_by_key:",
+        "if eid_s in st.wms_by_event:",
     ),
     (
         "supply_dispatch_allow_cancelled",
@@ -325,8 +325,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "supply_receipt_skip_shipment_mismatch",
         "supply.py",
-        'if po["status"] == "DISPATCHED":\n            if st.po_shipments.get(po_s) != shp_id:\n                return err("MISMATCH", "shipment mismatch")',
-        'if po["status"] == "DISPATCHED":\n            if False:\n                return err("MISMATCH", "shipment mismatch")',
+        'if po["status"] == "DISPATCHED":\n            if st.po_shipments.get(po_s) != shp_s:\n                return err("VALIDATION", "shipment mismatch")',
+        'if po["status"] == "DISPATCHED":\n            if False:\n                return err("VALIDATION", "shipment mismatch")',
     ),
     (
         "supply_discrepancy_skip_loss_mv",
@@ -389,6 +389,84 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '"net_payable": dispatched - rma_cr - disc_cr,',
         '"net_payable": dispatched - disc_cr,',
     ),
+    # --- T25: Regional partitioning ---
+    (
+        "orders_submit_po_ignore_region",
+        "orders.py",
+        'if not allow_cross_region and store_region is not None and st.dcs[dc_s]["region"] != store_region:\n            return err("VALIDATION", "cross-region dc not allowed")',
+        'if False:\n            return err("VALIDATION", "cross-region dc not allowed")',
+    ),
+    (
+        "supply_region_transfer_allow_same_region",
+        "supply.py",
+        'if freg == treg:\n            return err("INVALID_STATE", "same-region transfer not allowed")',
+        'if False:\n            return err("INVALID_STATE", "same-region transfer not allowed")',
+    ),
+    # --- T26: Idempotency conflict & canonical codes ---
+    (
+        "supply_dispatch_skip_idempotency_conflict",
+        "supply.py",
+        'if rec_e is not None and rec_k is not None and rec_e == rec_k == payload:\n                return st.wms_by_event[eid_s]\n            return err("IDEMPOTENCY_CONFLICT", "conflicting wms dispatch replay")',
+        'return st.wms_by_event.get(eid_s) or st.wms_by_key[key_s]',
+    ),
+    (
+        "supply_receipt_skip_idempotency_conflict",
+        "supply.py",
+        'if rec_e is not None and rec_k is not None and rec_e == rec_k == payload:\n                return st.rcp_by_event[eid_s]\n            return err("IDEMPOTENCY_CONFLICT", "conflicting store receipt replay")',
+        'return st.rcp_by_event.get(eid_s) or st.rcp_by_key[key_s]',
+    ),
+    # --- T27: Deterministic seeded batch ---
+    (
+        "system_batch_skip_shuffle",
+        "system.py",
+        "order[i], order[j] = order[j], order[i]",
+        "pass",
+    ),
+    (
+        "system_batch_allow_nested",
+        "system.py",
+        'if any(x.get("op") == "submit_batch" for x in requests):\n                return err("VALIDATION", "nested submit_batch forbidden")',
+        'if False:\n                return err("VALIDATION", "nested submit_batch forbidden")',
+    ),
+    # --- T28: Pluggable allocation policies ---
+    (
+        "system_place_order_ignore_dc_policy",
+        "system.py",
+        'resolved_pol = st.allocation_policies.get(scope_key, st.allocation_policies.get("GLOBAL", "ALL_OR_NOTHING"))',
+        'resolved_pol = st.allocation_policies.get("GLOBAL", "ALL_OR_NOTHING")',
+    ),
+    (
+        "orders_fair_share_ignore_proportional",
+        "orders.py",
+        'if policy == "PROPORTIONAL_TO_CONSUMPTION":',
+        'if False:',
+    ),
+    # --- T29: SKU lifecycle & substitution ---
+    (
+        "orders_submit_po_allow_discontinued",
+        "orders.py",
+        'if sk in st.discontinued_skus and not allow_substitution:\n                return err("INVALID_STATE", f"sku {sk} discontinued")',
+        'if False:\n                return err("INVALID_STATE", f"sku {sk} discontinued")',
+    ),
+    (
+        "orders_substitution_charge_orig_supplier",
+        "orders.py",
+        'sup = st.skus[sub_sk]["supplier_id"]\n                            plan_sup_costs[sup] = plan_sup_costs.get(sup, 0) + take_eq * p_int',
+        'sup = sku_sup_map[sk]\n                            plan_sup_costs[sup] = plan_sup_costs.get(sup, 0) + take_eq * p_int',
+    ),
+    # --- T30: End-to-end lot identity & recall ---
+    (
+        "supply_recall_skip_store_rma",
+        "supply.py",
+        'recall_rmas.append(rma_id)',
+        'pass',
+    ),
+    (
+        "supply_recall_allow_double_recall",
+        "supply.py",
+        'if lot.get("status", "ACTIVE") == "RECALLED":\n            return err("INVALID_STATE", "lot already recalled")',
+        'if False:\n            return err("INVALID_STATE", "lot already recalled")',
+    ),
 ]
 
 
@@ -419,7 +497,7 @@ def _run_one_mutant(
 def test_exp01_mutation_kill_rate(tmp_path: Path) -> None:
     src_pkg = DEFAULT_HARNESS_ROOT / "tests" / "ref_b2b_retail"
     sc_dir = DEFAULT_HARNESS_ROOT / "experiments" / "exp01-b2b-py" / "scenarios"
-    scenario_files = [sc_dir / f"task_{i:02d}.json" for i in range(1, 25)]
+    scenario_files = [sc_dir / f"task_{i:02d}.json" for i in range(1, 31)]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         results = list(

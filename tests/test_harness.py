@@ -1136,3 +1136,58 @@ def test_auto_smoke_check_retries_and_counts_tokens(
     assert rec["cost"]["output_tokens"] == 50
     assert rec["cost"]["total_tokens"] == 300
     assert rec["iteration_history"][0]["auto_smoke_retries"] == 1
+
+
+def test_grader_expect_error_code(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "errcode_ws")
+    pkg = ws / "b2b_retail"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "class Sys:\n"
+        "    def handle(self, req):\n"
+        "        return {'ok': False, 'error': {'code': 'CONFLICT', 'message': 'dup'}}\n"
+        "def create_system():\n"
+        "    return Sys()\n",
+        encoding="utf-8",
+    )
+    sc_ok = tmp_path / "sc_ok.json"
+    sc_ok.write_text(
+        json.dumps(
+            {
+                "task_id": "t1",
+                "scenarios": [
+                    {
+                        "name": "match",
+                        "steps": [
+                            {"request": {"op": "x"}, "expect_ok": False, "expect_error_code": "CONFLICT"}
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    v_ok = run_grader(ws, [sc_ok])
+    assert v_ok["passed"] is True
+
+    sc_bad = tmp_path / "sc_bad.json"
+    sc_bad.write_text(
+        json.dumps(
+            {
+                "task_id": "t1",
+                "scenarios": [
+                    {
+                        "name": "mismatch",
+                        "steps": [
+                            {"request": {"op": "x"}, "expect_ok": False, "expect_error_code": "NOT_FOUND"}
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    v_bad = run_grader(ws, [sc_bad])
+    assert v_bad["passed"] is False
+    assert v_bad["failures"][0]["expected"] == {"ok": False, "error_code": "NOT_FOUND"}
+    assert v_bad["failures"][0]["actual"]["error_code"] == "CONFLICT"

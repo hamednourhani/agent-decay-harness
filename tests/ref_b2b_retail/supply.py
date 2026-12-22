@@ -10,7 +10,9 @@ def handle_supply(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
     if op == "create_supplier_po":
         spo_id, sup_id, did, sku_id = req.get("spo_id"), req.get("supplier_id"), req.get("dc_id"), req.get("sku_id")
         if not is_str(spo_id) or spo_id in st.spos or not is_str(sup_id) or sup_id not in st.suppliers or not is_str(did) or did not in st.dcs:
-            return err("BAD", "bad spo")
+            return err("VALIDATION", "bad spo")
+        if is_str(sku_id) and str(sku_id) in st.discontinued_skus:
+            return err("INVALID_STATE", "sku discontinued")
         each = st.convert(sku_id, req.get("quantity"), req.get("unit"), sup_id)
         if each is None:
             return err("WRONG_SUPPLIER", "bad pack or supplier")
@@ -144,84 +146,117 @@ def handle_supply(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
     if op == "ingest_wms_dispatch":
         eid, key, po_id, shp_id = req.get("event_id"), req.get("idempotency_key"), req.get("po_id"), req.get("shipment_id")
         if not (is_str(eid) and is_str(key) and is_str(po_id) and is_str(shp_id)):
-            return err("BAD", "missing fields")
-        if eid in st.wms_by_event:
-            return st.wms_by_event[str(eid)]
-        if key in st.wms_by_key:
-            return st.wms_by_key[str(key)]
-        if po_id not in st.pos:
-            return err("BAD_PO", "missing po")
-        po = st.pos[str(po_id)]
-        po_s = str(po_id)
+            return err("VALIDATION", "missing fields")
+        eid_s, key_s, po_s, shp_s = str(eid), str(key), str(po_id), str(shp_id)
+        payload = (eid_s, key_s, po_s, shp_s)
+        if eid_s in st.wms_by_event or key_s in st.wms_by_key:
+            rec_e = st.wms_records.get(f"e:{eid_s}")
+            rec_k = st.wms_records.get(f"k:{key_s}")
+            if rec_e is not None and rec_k is not None and rec_e == rec_k == payload:
+                return st.wms_by_event[eid_s]
+            return err("IDEMPOTENCY_CONFLICT", "conflicting wms dispatch replay")
+        if po_s not in st.pos:
+            return err("NOT_FOUND", "missing po")
+        po = st.pos[po_s]
         st.ctx_cause_id = po_s
         if po["status"] == "RECEIPT_PENDING_DISPATCH":
-            if st.po_shipments.get(po_s) != shp_id:
-                return err("MISMATCH", "shipment mismatch")
+            if st.po_shipments.get(po_s) != shp_s:
+                return err("VALIDATION", "shipment mismatch")
             total = 0
             for ln in po["lines"]:
                 append_movement(st, st.next_mv(), f"DC:{po['dc_id']}:RESERVED", "IN_TRANSIT", ln["sku_id"], ln["quantity_each"])
                 append_movement(st, st.next_mv(), "IN_TRANSIT", f"STORE:{po['store_id']}:ON_HAND", ln["sku_id"], ln["quantity_each"])
                 total += ln["quantity_each"]
             po["status"] = "DELIVERED"
+            meta = st.po_meta.get(po_s, {})
+            for la in meta.get("lot_allocations", []):
+                lot = st.lots.get(la["lot_id"])
+                if lot is not None:
+                    lot["in_transit_each"] = max(0, lot.get("in_transit_each", 0) - la["quantity_each"])
+                    skey = (po["store_id"], la["lot_id"])
+                    st.store_lot_on_hand[skey] = st.store_lot_on_hand.get(skey, 0) + la["quantity_each"]
             sku_ev = po["lines"][0]["sku_id"] if len(po["lines"]) == 1 else None
             st.emit("PO_DISPATCHED", po_s, po["store_id"], po["dc_id"], sku_ev, total, po["total_cost"])
             st.emit("GOODS_RECEIVED", po_s, po["store_id"], po["dc_id"], sku_ev, total, po["total_cost"])
-            resp = ok({"event_id": eid, "idempotency_key": key, "po_id": po_id, "shipment_id": shp_id, "dc_id": po["dc_id"], "status": "DELIVERED", "total_dispatched_each": total})
-            st.wms_by_event[str(eid)] = resp
-            st.wms_by_key[str(key)] = resp
+            resp = ok({"event_id": eid_s, "idempotency_key": key_s, "po_id": po_s, "shipment_id": shp_s, "dc_id": po["dc_id"], "status": "DELIVERED", "total_dispatched_each": total})
+            st.wms_by_event[eid_s] = resp
+            st.wms_by_key[key_s] = resp
+            st.wms_records[f"e:{eid_s}"] = payload
+            st.wms_records[f"k:{key_s}"] = payload
             return resp
         if po["status"] not in {"RESERVED", "STAGED"}:
-            return err("BAD_PO", "po not dispatchable")
+            return err("INVALID_STATE", "po not dispatchable")
         src_bucket = f"DC:{po['dc_id']}:OUTBOUND_STAGING" if po["status"] == "STAGED" else f"DC:{po['dc_id']}:RESERVED"
         total = 0
         for ln in po["lines"]:
             append_movement(st, st.next_mv(), src_bucket, "IN_TRANSIT", ln["sku_id"], ln["quantity_each"])
             total += ln["quantity_each"]
         po["status"] = "DISPATCHED"
-        st.po_shipments[po_s] = str(shp_id)
-        if po_s in st.po_meta:
-            st.po_meta[po_s]["expires_at"] = None
+        st.po_shipments[po_s] = shp_s
+        meta = st.po_meta.get(po_s, {})
+        meta["expires_at"] = None
+        for la in meta.get("lot_allocations", []):
+            lot = st.lots.get(la["lot_id"])
+            if lot is not None:
+                lot["reserved_each"] = max(0, lot["reserved_each"] - la["quantity_each"])
+                lot["in_transit_each"] = lot.get("in_transit_each", 0) + la["quantity_each"]
         sku_ev = po["lines"][0]["sku_id"] if len(po["lines"]) == 1 else None
         st.emit("PO_DISPATCHED", po_s, po["store_id"], po["dc_id"], sku_ev, total, po["total_cost"])
-        resp = ok({"event_id": eid, "idempotency_key": key, "po_id": po_id, "shipment_id": shp_id, "dc_id": po["dc_id"], "status": "DISPATCHED", "total_dispatched_each": total})
-        st.wms_by_event[str(eid)] = resp
-        st.wms_by_key[str(key)] = resp
+        resp = ok({"event_id": eid_s, "idempotency_key": key_s, "po_id": po_s, "shipment_id": shp_s, "dc_id": po["dc_id"], "status": "DISPATCHED", "total_dispatched_each": total})
+        st.wms_by_event[eid_s] = resp
+        st.wms_by_key[key_s] = resp
+        st.wms_records[f"e:{eid_s}"] = payload
+        st.wms_records[f"k:{key_s}"] = payload
         return resp
 
     if op == "ingest_store_receipt":
         eid, key, po_id, shp_id = req.get("event_id"), req.get("idempotency_key"), req.get("po_id"), req.get("shipment_id")
         if not (is_str(eid) and is_str(key) and is_str(po_id) and is_str(shp_id)):
-            return err("BAD", "missing fields")
-        if eid in st.rcp_by_event:
-            return st.rcp_by_event[str(eid)]
-        if key in st.rcp_by_key:
-            return st.rcp_by_key[str(key)]
-        if po_id not in st.pos:
-            return err("BAD_PO", "missing po")
-        po = st.pos[str(po_id)]
-        po_s = str(po_id)
+            return err("VALIDATION", "missing fields")
+        eid_s, key_s, po_s, shp_s = str(eid), str(key), str(po_id), str(shp_id)
+        payload = (eid_s, key_s, po_s, shp_s)
+        if eid_s in st.rcp_by_event or key_s in st.rcp_by_key:
+            rec_e = st.rcp_records.get(f"e:{eid_s}")
+            rec_k = st.rcp_records.get(f"k:{key_s}")
+            if rec_e is not None and rec_k is not None and rec_e == rec_k == payload:
+                return st.rcp_by_event[eid_s]
+            return err("IDEMPOTENCY_CONFLICT", "conflicting store receipt replay")
+        if po_s not in st.pos:
+            return err("NOT_FOUND", "missing po")
+        po = st.pos[po_s]
         total = sum(ln["quantity_each"] for ln in po["lines"])
         if po["status"] == "DISPATCHED":
-            if st.po_shipments.get(po_s) != shp_id:
-                return err("MISMATCH", "shipment mismatch")
+            if st.po_shipments.get(po_s) != shp_s:
+                return err("VALIDATION", "shipment mismatch")
             st.ctx_cause_id = po_s
             for ln in po["lines"]:
                 append_movement(st, st.next_mv(), "IN_TRANSIT", f"STORE:{po['store_id']}:ON_HAND", ln["sku_id"], ln["quantity_each"])
             po["status"] = "DELIVERED"
+            meta = st.po_meta.get(po_s, {})
+            for la in meta.get("lot_allocations", []):
+                lot = st.lots.get(la["lot_id"])
+                if lot is not None:
+                    lot["in_transit_each"] = max(0, lot.get("in_transit_each", 0) - la["quantity_each"])
+                    skey = (po["store_id"], la["lot_id"])
+                    st.store_lot_on_hand[skey] = st.store_lot_on_hand.get(skey, 0) + la["quantity_each"]
             sku_ev = po["lines"][0]["sku_id"] if len(po["lines"]) == 1 else None
             st.emit("GOODS_RECEIVED", po_s, po["store_id"], po["dc_id"], sku_ev, total, po["total_cost"])
-            resp = ok({"event_id": eid, "idempotency_key": key, "po_id": po_id, "shipment_id": shp_id, "store_id": po["store_id"], "status": "DELIVERED", "total_received_each": total, "anomaly": None})
-            st.rcp_by_event[str(eid)] = resp
-            st.rcp_by_key[str(key)] = resp
+            resp = ok({"event_id": eid_s, "idempotency_key": key_s, "po_id": po_s, "shipment_id": shp_s, "store_id": po["store_id"], "status": "DELIVERED", "total_received_each": total, "anomaly": None})
+            st.rcp_by_event[eid_s] = resp
+            st.rcp_by_key[key_s] = resp
+            st.rcp_records[f"e:{eid_s}"] = payload
+            st.rcp_records[f"k:{key_s}"] = payload
             return resp
         if po["status"] == "RESERVED":
-            st.po_shipments[po_s] = str(shp_id)
+            st.po_shipments[po_s] = shp_s
             po["status"] = "RECEIPT_PENDING_DISPATCH"
-            resp = ok({"event_id": eid, "idempotency_key": key, "po_id": po_id, "shipment_id": shp_id, "store_id": po["store_id"], "status": "RECEIPT_PENDING_DISPATCH", "total_received_each": total, "anomaly": "OUT_OF_ORDER_RECEIPT"})
-            st.rcp_by_event[str(eid)] = resp
-            st.rcp_by_key[str(key)] = resp
+            resp = ok({"event_id": eid_s, "idempotency_key": key_s, "po_id": po_s, "shipment_id": shp_s, "store_id": po["store_id"], "status": "RECEIPT_PENDING_DISPATCH", "total_received_each": total, "anomaly": "OUT_OF_ORDER_RECEIPT"})
+            st.rcp_by_event[eid_s] = resp
+            st.rcp_by_key[key_s] = resp
+            st.rcp_records[f"e:{eid_s}"] = payload
+            st.rcp_records[f"k:{key_s}"] = payload
             return resp
-        return err("BAD_STATE", "invalid po state")
+        return err("INVALID_STATE", "invalid po state")
 
     if op == "record_store_discrepancy_receipt":
         rid, po_id, sku_id = req.get("receipt_id"), req.get("po_id"), req.get("sku_id")
@@ -297,16 +332,90 @@ def handle_supply(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         tid, fdc, tdc, sku_id = req.get("transfer_id"), req.get("from_dc_id"), req.get("to_dc_id"), req.get("sku_id")
         each = st.convert(sku_id, req.get("quantity"), req.get("unit"))
         if not is_str(tid) or tid in st.transfers or fdc not in st.dcs or tdc not in st.dcs or fdc == tdc or each is None:
-            return err("BAD", "bad transfer")
+            return err("VALIDATION", "bad transfer")
+        if st.dcs[str(fdc)]["region"] != st.dcs[str(tdc)]["region"]:
+            return err("INVALID_STATE", "cross-region transfer requires initiate_region_transfer")
         if (str(fdc), str(sku_id)) in st.frozen or (str(tdc), str(sku_id)) in st.frozen:
             return err("FROZEN", "frozen")
         if st.mat_bal.get((f"DC:{fdc}:AVAILABLE", str(sku_id)), 0) < each:
-            return err("ATP", "insufficient")
+            return err("INSUFFICIENT_STOCK", "insufficient")
         st.ctx_cause_id = str(tid)
         append_movement(st, st.next_mv(), f"DC:{fdc}:AVAILABLE", "IN_TRANSIT_INTER_DC", str(sku_id), each)
         rec = {"transfer_id": str(tid), "from_dc_id": str(fdc), "to_dc_id": str(tdc), "sku_id": str(sku_id), "quantity_each": each, "status": "IN_TRANSIT"}
         st.transfers[str(tid)] = rec
         return ok(dict(rec))
+
+    if op == "initiate_region_transfer":
+        tid, fdc, tdc, sku_id = req.get("transfer_id"), req.get("from_dc_id"), req.get("to_dc_id"), req.get("sku_id")
+        if is_str(tid) and tid in st.region_transfers:
+            return err("CONFLICT", "duplicate transfer_id")
+        each = st.convert(sku_id, req.get("quantity"), req.get("unit"))
+        if not is_str(tid) or fdc not in st.dcs or tdc not in st.dcs or each is None:
+            return err("VALIDATION", "bad region transfer")
+        freg, treg = st.dcs[str(fdc)]["region"], st.dcs[str(tdc)]["region"]
+        if freg == treg:
+            return err("INVALID_STATE", "same-region transfer not allowed")
+        if (str(fdc), str(sku_id)) in st.frozen or (str(tdc), str(sku_id)) in st.frozen:
+            return err("FROZEN", "frozen")
+        if st.mat_bal.get((f"DC:{fdc}:AVAILABLE", str(sku_id)), 0) < each:
+            return err("INSUFFICIENT_STOCK", "insufficient")
+        st.ctx_cause_id = str(tid)
+        append_movement(st, st.next_mv(), f"DC:{fdc}:AVAILABLE", f"IN_TRANSIT_REGION:{fdc}:{tdc}", str(sku_id), each)
+        rec = {
+            "transfer_id": str(tid),
+            "from_dc_id": str(fdc),
+            "to_dc_id": str(tdc),
+            "from_region": freg,
+            "to_region": treg,
+            "sku_id": str(sku_id),
+            "quantity_each": each,
+            "status": "IN_TRANSIT",
+        }
+        st.region_transfers[str(tid)] = rec
+        return ok(dict(rec))
+
+    if op == "complete_region_transfer":
+        tid = req.get("transfer_id")
+        if not is_str(tid):
+            return err("VALIDATION", "bad transfer_id")
+        if tid not in st.region_transfers:
+            return err("NOT_FOUND", "missing region transfer")
+        tr = st.region_transfers[str(tid)]
+        if tr["status"] != "IN_TRANSIT":
+            return err("INVALID_STATE", "not in transit")
+        if (tr["to_dc_id"], tr["sku_id"]) in st.frozen:
+            return err("FROZEN", "dest frozen")
+        st.ctx_cause_id = str(tid)
+        append_movement(st, st.next_mv(), f"IN_TRANSIT_REGION:{tr['from_dc_id']}:{tr['to_dc_id']}", f"DC:{tr['to_dc_id']}:AVAILABLE", tr["sku_id"], tr["quantity_each"])
+        tr["status"] = "COMPLETED"
+        return ok(dict(tr))
+
+    if op == "get_region_summary":
+        region, sku_id = req.get("region"), req.get("sku_id")
+        if not is_str(region) or not is_str(sku_id):
+            return err("VALIDATION", "bad params")
+        if sku_id not in st.skus:
+            return err("NOT_FOUND", "unknown sku")
+        reg_s, sku_s = str(region), str(sku_id)
+        reg_dcs = [did for did, dc in st.dcs.items() if dc["region"] == reg_s]
+        avail = sum(st.mat_bal.get((f"DC:{did}:AVAILABLE", sku_s), 0) for did in reg_dcs)
+        resv = sum(st.mat_bal.get((f"DC:{did}:RESERVED", sku_s), 0) for did in reg_dcs)
+        out_t = sum(
+            tr["quantity_each"] for tr in st.region_transfers.values()
+            if tr["status"] == "IN_TRANSIT" and tr["sku_id"] == sku_s and tr["from_region"] == reg_s
+        )
+        in_t = sum(
+            tr["quantity_each"] for tr in st.region_transfers.values()
+            if tr["status"] == "IN_TRANSIT" and tr["sku_id"] == sku_s and tr["to_region"] == reg_s
+        )
+        return ok({
+            "region": reg_s,
+            "sku_id": sku_s,
+            "dc_available_each": avail,
+            "dc_reserved_each": resv,
+            "in_transit_outbound_each": out_t,
+            "in_transit_inbound_each": in_t,
+        })
 
     if op == "complete_dc_transfer":
         tid = req.get("transfer_id")
@@ -335,9 +444,155 @@ def handle_supply(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
             return err("FROZEN", "frozen")
         st.ctx_cause_id = str(lid)
         append_movement(st, st.next_mv(), "EXTERNAL_VENDOR", f"DC:{did}:AVAILABLE", str(sku_id), each)
-        rec = {"lot_id": str(lid), "dc_id": str(did), "sku_id": str(sku_id), "expiry_date": str(exp), "available_each": each, "reserved_each": 0, "expired_each": 0}
+        rec = {
+            "lot_id": str(lid),
+            "dc_id": str(did),
+            "sku_id": str(sku_id),
+            "expiry_date": str(exp),
+            "status": "ACTIVE",
+            "available_each": each,
+            "reserved_each": 0,
+            "in_transit_each": 0,
+            "quarantined_each": 0,
+            "expired_each": 0,
+        }
         st.lots[str(lid)] = rec
-        return ok(dict(rec))
+        return ok({k: rec[k] for k in ("lot_id", "dc_id", "sku_id", "expiry_date", "available_each", "reserved_each", "expired_each")})
+
+    if op == "get_lot_trace":
+        lid = req.get("lot_id")
+        if not is_str(lid):
+            return err("VALIDATION", "bad lot_id")
+        if lid not in st.lots:
+            return err("NOT_FOUND", "missing lot")
+        lot = st.lots[str(lid)]
+        sb = sorted(
+            ({"store_id": sid, "quantity_each": qty} for (sid, l_id), qty in st.store_lot_on_hand.items() if l_id == str(lid) and qty > 0),
+            key=lambda x: x["store_id"],
+        )
+        return ok({
+            "lot_id": lot["lot_id"],
+            "dc_id": lot["dc_id"],
+            "sku_id": lot["sku_id"],
+            "expiry_date": lot["expiry_date"],
+            "status": lot.get("status", "ACTIVE"),
+            "available_each": lot["available_each"],
+            "reserved_each": lot["reserved_each"],
+            "in_transit_each": lot.get("in_transit_each", 0),
+            "store_on_hand_each": sum(x["quantity_each"] for x in sb),
+            "quarantined_each": lot.get("quarantined_each", 0),
+            "expired_each": lot["expired_each"],
+            "store_breakdown": sb,
+        })
+
+    if op == "recall_lot":
+        lid, reason = req.get("lot_id"), req.get("reason")
+        if not is_str(lid) or not is_str(reason):
+            return err("VALIDATION", "bad recall params")
+        if lid not in st.lots:
+            return err("NOT_FOUND", "missing lot")
+        lid_s, reason_s = str(lid), str(reason)
+        lot = st.lots[lid_s]
+        if lot.get("status", "ACTIVE") == "RECALLED":
+            return err("INVALID_STATE", "lot already recalled")
+        lot["status"] = "RECALLED"
+        did_s, sku_s = lot["dc_id"], lot["sku_id"]
+        st.ctx_cause_id = lid_s
+
+        q_avail = lot["available_each"]
+        if q_avail > 0:
+            append_movement(st, st.next_mv(), f"DC:{did_s}:AVAILABLE", f"DC:{did_s}:QUARANTINE", sku_s, q_avail)
+            lot["available_each"] = 0
+            lot["quarantined_each"] = lot.get("quarantined_each", 0) + q_avail
+
+        q_resv = 0
+        repicked_pos: list[str] = []
+        backordered_pos: list[str] = []
+        for pid in st.po_order:
+            po = st.pos[pid]
+            meta = st.po_meta.get(pid, {})
+            if po["status"] != "RESERVED" or not meta.get("fefo"):
+                continue
+            la_list = meta.get("lot_allocations", [])
+            bad_qty = sum(la["quantity_each"] for la in la_list if la["lot_id"] == lid_s)
+            if bad_qty <= 0:
+                continue
+            append_movement(st, st.next_mv(), f"DC:{did_s}:RESERVED", f"DC:{did_s}:QUARANTINE", sku_s, bad_qty)
+            lot["reserved_each"] = max(0, lot["reserved_each"] - bad_qty)
+            lot["quarantined_each"] = lot.get("quarantined_each", 0) + bad_qty
+            q_resv += bad_qty
+            remaining_allocs = [la for la in la_list if la["lot_id"] != lid_s]
+            elig = [
+                cand for cand in st.lots.values()
+                if cand["dc_id"] == did_s and cand["sku_id"] == sku_s
+                and cand.get("status", "ACTIVE") == "ACTIVE" and cand["available_each"] > 0
+                and (st.clock is None or cand["expiry_date"] > st.clock)
+            ]
+            elig.sort(key=lambda x: (x["expiry_date"], x["lot_id"]))
+            if sum(c["available_each"] for c in elig) >= bad_qty:
+                rem = bad_qty
+                for cand in elig:
+                    if rem == 0:
+                        break
+                    t = min(cand["available_each"], rem)
+                    cand["available_each"] -= t
+                    cand["reserved_each"] += t
+                    append_movement(st, st.next_mv(), f"DC:{did_s}:AVAILABLE", f"DC:{did_s}:RESERVED", sku_s, t)
+                    remaining_allocs.append({"lot_id": cand["lot_id"], "expiry_date": cand["expiry_date"], "quantity_each": t})
+                    rem -= t
+                meta["lot_allocations"] = remaining_allocs
+                repicked_pos.append(pid)
+            else:
+                for la in remaining_allocs:
+                    rlot = st.lots[la["lot_id"]]
+                    rlot["reserved_each"] = max(0, rlot["reserved_each"] - la["quantity_each"])
+                    rlot["available_each"] += la["quantity_each"]
+                    append_movement(st, st.next_mv(), f"DC:{did_s}:RESERVED", f"DC:{did_s}:AVAILABLE", sku_s, la["quantity_each"])
+                meta["lot_allocations"] = []
+                for sup_id, amt in meta.get("supplier_costs", {}).items():
+                    st.refund_credit(po["store_id"], sup_id, amt)
+                meta["supplier_costs"] = {}
+                po["total_cost"] = 0
+                po["status"] = "BACKORDERED"
+                backordered_pos.append(pid)
+
+        q_store = 0
+        recall_rmas: list[str] = []
+        store_items = sorted(
+            ((sid, qty) for (sid, l_id), qty in st.store_lot_on_hand.items() if l_id == lid_s and qty > 0),
+            key=lambda x: x[0],
+        )
+        for sid, sq in store_items:
+            append_movement(st, st.next_mv(), f"STORE:{sid}:ON_HAND", f"DC:{did_s}:QUARANTINE", sku_s, sq)
+            st.store_lot_on_hand[(sid, lid_s)] = 0
+            lot["quarantined_each"] = lot.get("quarantined_each", 0) + sq
+            q_store += sq
+            rma_id = f"RCL-{lid_s}-{sid}"
+            st.rmas[rma_id] = {
+                "rma_id": rma_id,
+                "store_id": sid,
+                "dc_id": did_s,
+                "sku_id": sku_s,
+                "quantity_each": sq,
+                "total_credit": 0,
+                "reason": reason_s,
+                "status": "IN_QUARANTINE",
+            }
+            recall_rmas.append(rma_id)
+
+        in_tr = lot.get("in_transit_each", 0)
+        st.emit("LOT_RECALLED", lid_s, None, did_s, sku_s, q_avail + q_resv + q_store, 0)
+        return ok({
+            "lot_id": lid_s,
+            "status": "RECALLED",
+            "quarantined_available_each": q_avail,
+            "quarantined_reserved_each": q_resv,
+            "quarantined_store_each": q_store,
+            "in_transit_flagged_each": in_tr,
+            "repicked_pos": repicked_pos,
+            "backordered_pos": backordered_pos,
+            "recall_rmas": recall_rmas,
+        })
 
     if op == "quarantine_expired_lots":
         did, sku_id = req.get("dc_id"), req.get("sku_id")
@@ -373,7 +628,7 @@ def handle_supply(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         if as_of_opt is not None:
             exp_avail = sum(
                 lot["available_each"] for lot in st.lots.values()
-                if lot["dc_id"] == did and lot["sku_id"] == sku_id and lot["available_each"] > 0 and lot["expiry_date"] <= as_of_opt
+                if lot["dc_id"] == did and lot["sku_id"] == sku_id and lot.get("status", "ACTIVE") == "ACTIVE" and lot["available_each"] > 0 and lot["expiry_date"] <= as_of_opt
             )
             avail -= exp_avail
         inbound = sum(
@@ -407,7 +662,7 @@ def handle_supply(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
         reserved = st.mat_bal.get((f"DC:{did}:RESERVED", str(sku_id)), 0)
         lots = [
             lot for lot in st.lots.values()
-            if lot["dc_id"] == did and lot["sku_id"] == sku_id and lot["available_each"] > 0
+            if lot["dc_id"] == did and lot["sku_id"] == sku_id and lot.get("status", "ACTIVE") == "ACTIVE" and lot["available_each"] > 0
             and (as_of_opt is None or lot["expiry_date"] > as_of_opt)
         ]
         lots.sort(key=lambda x: (x["expiry_date"], x["lot_id"]))

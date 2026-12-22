@@ -48,20 +48,32 @@ def replay_balance(st: RefState, bucket: str, sku_id: str, *, as_of_date: str | 
 def handle_ledger(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
     if op == "stock_in":
         mid, did, sku_id = req.get("movement_id"), req.get("dc_id"), req.get("sku_id")
+        if is_str(mid) and mid in st.movement_ids:
+            return err("CONFLICT", "duplicate movement_id")
+        if is_str(did) and did not in st.dcs:
+            return err("NOT_FOUND", "unknown dc")
+        if is_str(sku_id) and sku_id not in st.skus:
+            return err("NOT_FOUND", "unknown sku")
         each = st.convert(sku_id, req.get("quantity"), req.get("unit"))
-        if not is_str(mid) or mid in st.movement_ids or not is_str(did) or did not in st.dcs or each is None:
-            return err("BAD", "stock_in invalid")
+        if not is_str(mid) or not is_str(did) or each is None:
+            return err("VALIDATION", "stock_in invalid")
         st.ctx_cause_id = str(mid)
         return ok(append_movement(st, str(mid), "EXTERNAL_VENDOR", f"DC:{did}:AVAILABLE", str(sku_id), each))
 
     if op == "stock_out":
         mid, did, sku_id = req.get("movement_id"), req.get("dc_id"), req.get("sku_id")
+        if is_str(mid) and mid in st.movement_ids:
+            return err("CONFLICT", "duplicate movement_id")
+        if is_str(did) and did not in st.dcs:
+            return err("NOT_FOUND", "unknown dc")
+        if is_str(sku_id) and sku_id not in st.skus:
+            return err("NOT_FOUND", "unknown sku")
         each = st.convert(sku_id, req.get("quantity"), req.get("unit"))
-        if not is_str(mid) or mid in st.movement_ids or not is_str(did) or did not in st.dcs or each is None:
-            return err("BAD", "stock_out invalid")
+        if not is_str(mid) or not is_str(did) or each is None:
+            return err("VALIDATION", "stock_out invalid")
         fb = f"DC:{did}:AVAILABLE"
         if st.mat_bal.get((fb, str(sku_id)), 0) < each:
-            return err("INSUFFICIENT", "not enough")
+            return err("INSUFFICIENT_STOCK", "not enough")
         st.ctx_cause_id = str(mid)
         return ok(append_movement(st, str(mid), fb, "OUTBOUND_CONSUMED", str(sku_id), each))
 
@@ -156,8 +168,14 @@ def handle_ledger(st: RefState, op: str, req: dict[str, Any]) -> dict[str, Any]:
 
     if op == "submit_cycle_count":
         cid, did, sku_id, counted = req.get("count_id"), req.get("dc_id"), req.get("sku_id"), req.get("counted_each")
-        if not is_str(cid) or cid in st.cycle_counts or not is_str(did) or did not in st.dcs or not is_str(sku_id) or sku_id not in st.skus:
-            return err("BAD", "bad cycle count")
+        if is_str(cid) and cid in st.cycle_counts:
+            return err("CONFLICT", "duplicate count_id")
+        if is_str(did) and did not in st.dcs:
+            return err("NOT_FOUND", "unknown dc")
+        if is_str(sku_id) and sku_id not in st.skus:
+            return err("NOT_FOUND", "unknown sku")
+        if not is_str(cid) or not is_str(did) or not is_str(sku_id):
+            return err("VALIDATION", "bad cycle count")
         if not is_int(counted) or int(counted) < 0:  # type: ignore[arg-type]
             return err("BAD", "bad counted_each")
         cid_s, did_s, sku_s = str(cid), str(did), str(sku_id)
