@@ -67,7 +67,7 @@ def main() -> None:
     parser.add_argument(
         "--max-task-tokens",
         type=int,
-        default=2_000_000,
+        default=8_000_000,
         help="Max total tokens per task before stalling (0 disables)",
     )
     parser.add_argument("--guide", type=Path, default=None, help="Optional architecture guide file (Path A)")

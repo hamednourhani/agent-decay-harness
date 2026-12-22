@@ -46,7 +46,7 @@ class RunConfig:
     provider: str = "deepseek"
     model: str = "deepseek-flash"
     max_iters: int = 10
-    max_task_tokens: int = 2_000_000
+    max_task_tokens: int = 8_000_000
     temperature: float = 0.0
     max_tokens: int = 8192
     recursion_limit: int = 60
