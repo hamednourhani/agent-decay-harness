@@ -55,6 +55,71 @@ def _validate_and_resolve(root: Path, rel_path: str, *, allow_root: bool = False
     return resolved
 
 
+def run_smoke_check(workspace_root: Path) -> str:
+    """Check Python syntax across workspace files, import b2b_retail, and call create_system() (no scenarios or tests)."""
+    root = workspace_root.resolve()
+    script = (
+        "import os, sys, traceback\n"
+        "from pathlib import Path\n"
+        "root = Path.cwd().resolve()\n"
+        "skip = {'.git', '__pycache__', '.pytest_cache', '.venv'}\n"
+        "for dirpath, dirnames, filenames in os.walk(root, followlinks=False):\n"
+        "    dirnames[:] = sorted(d for d in dirnames if d not in skip)\n"
+        "    dp = Path(dirpath)\n"
+        "    for fname in sorted(filenames):\n"
+        "        if not fname.endswith('.py'):\n"
+        "            continue\n"
+        "        fp = dp / fname\n"
+        "        if fp.is_symlink():\n"
+        "            continue\n"
+        "        try:\n"
+        "            if not fp.resolve(strict=False).is_relative_to(root):\n"
+        "                continue\n"
+        "            src = fp.read_text(encoding='utf-8')\n"
+        "            rel = str(fp.relative_to(root))\n"
+        "            compile(src, rel, 'exec')\n"
+        "        except SyntaxError as exc:\n"
+        "            print(f'SYNTAX_ERROR: {exc.filename}:{exc.lineno}: {exc.msg}', file=sys.stderr)\n"
+        "            sys.exit(2)\n"
+        "        except Exception:\n"
+        "            traceback.print_exc()\n"
+        "            sys.exit(2)\n"
+        "try:\n"
+        "    import b2b_retail\n"
+        "    create_system = getattr(b2b_retail, 'create_system', None)\n"
+        "    if not callable(create_system):\n"
+        "        print('BOOT_ERROR: b2b_retail.create_system is missing or not callable', file=sys.stderr)\n"
+        "        sys.exit(3)\n"
+        "    sys_obj = create_system()\n"
+        "    if not callable(getattr(sys_obj, 'handle', None)):\n"
+        "        print('BOOT_ERROR: create_system() returned object without callable handle()', file=sys.stderr)\n"
+        "        sys.exit(3)\n"
+        "except Exception:\n"
+        "    traceback.print_exc()\n"
+        "    sys.exit(3)\n"
+        "print('OK')\n"
+    )
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "ERROR: smoke_check timed out after 10s."
+    if proc.returncode == 0:
+        return "OK: syntax check passed, b2b_retail imported, and create_system() succeeded."
+    detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+    if len(detail) > 1500:
+        detail = detail[-1500:]
+    return f"ERROR: {detail}"
+
+
 def build_jailed_tools(workspace_root: Path) -> list:
     """Build path-jailed file tools bound strictly to workspace_root (no shell tool)."""
     root = workspace_root.resolve()
@@ -223,65 +288,6 @@ def build_jailed_tools(workspace_root: Path) -> list:
     @tool
     def smoke_check() -> str:
         """Check Python syntax across workspace files, import b2b_retail, and call create_system() (no scenarios or tests)."""
-        script = (
-            "import os, sys, traceback\n"
-            "from pathlib import Path\n"
-            "root = Path.cwd().resolve()\n"
-            "skip = {'.git', '__pycache__', '.pytest_cache', '.venv'}\n"
-            "for dirpath, dirnames, filenames in os.walk(root, followlinks=False):\n"
-            "    dirnames[:] = sorted(d for d in dirnames if d not in skip)\n"
-            "    dp = Path(dirpath)\n"
-            "    for fname in sorted(filenames):\n"
-            "        if not fname.endswith('.py'):\n"
-            "            continue\n"
-            "        fp = dp / fname\n"
-            "        if fp.is_symlink():\n"
-            "            continue\n"
-            "        try:\n"
-            "            if not fp.resolve(strict=False).is_relative_to(root):\n"
-            "                continue\n"
-            "            src = fp.read_text(encoding='utf-8')\n"
-            "            rel = str(fp.relative_to(root))\n"
-            "            compile(src, rel, 'exec')\n"
-            "        except SyntaxError as exc:\n"
-            "            print(f'SYNTAX_ERROR: {exc.filename}:{exc.lineno}: {exc.msg}', file=sys.stderr)\n"
-            "            sys.exit(2)\n"
-            "        except Exception:\n"
-            "            traceback.print_exc()\n"
-            "            sys.exit(2)\n"
-            "try:\n"
-            "    import b2b_retail\n"
-            "    create_system = getattr(b2b_retail, 'create_system', None)\n"
-            "    if not callable(create_system):\n"
-            "        print('BOOT_ERROR: b2b_retail.create_system is missing or not callable', file=sys.stderr)\n"
-            "        sys.exit(3)\n"
-            "    sys_obj = create_system()\n"
-            "    if not callable(getattr(sys_obj, 'handle', None)):\n"
-            "        print('BOOT_ERROR: create_system() returned object without callable handle()', file=sys.stderr)\n"
-            "        sys.exit(3)\n"
-            "except Exception:\n"
-            "    traceback.print_exc()\n"
-            "    sys.exit(3)\n"
-            "print('OK')\n"
-        )
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)}
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-c", script],
-                cwd=str(root),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return "ERROR: smoke_check timed out after 10s."
-        if proc.returncode == 0:
-            return "OK: syntax check passed, b2b_retail imported, and create_system() succeeded."
-        detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        if len(detail) > 1500:
-            detail = detail[-1500:]
-        return f"ERROR: {detail}"
+        return run_smoke_check(root)
 
     return [list_files, search_text, read_file, edit_file, write_file, delete_file, smoke_check]

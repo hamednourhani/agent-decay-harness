@@ -70,6 +70,12 @@ def main() -> None:
         default=8_000_000,
         help="Max total tokens per task before stalling (0 disables)",
     )
+    parser.add_argument(
+        "--auto-smoke-retries",
+        type=int,
+        default=3,
+        help="Max automatic pre-submit compile/boot check retries per iteration (0 disables)",
+    )
     parser.add_argument("--guide", type=Path, default=None, help="Optional architecture guide file (Path A)")
     parser.add_argument(
         "--require-clean",
@@ -93,6 +99,7 @@ def main() -> None:
             model=args.model,
             max_iters=args.max_iters,
             max_task_tokens=args.max_task_tokens,
+            auto_smoke_max_retries=args.auto_smoke_retries,
             runs_root=args.runs_root,
             guide_file=args.guide,
             fork_from=args.fork_from,

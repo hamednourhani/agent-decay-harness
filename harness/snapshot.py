@@ -47,6 +47,7 @@ def build_snapshot_config(
         "max_tokens": config.max_tokens,
         "max_iters": config.max_iters,
         "max_task_tokens": config.max_task_tokens,
+        "auto_smoke_max_retries": config.auto_smoke_max_retries,
         "recursion_limit": config.recursion_limit,
         "harness_commit": harness_commit,
         "harness_dirty": harness_dirty,

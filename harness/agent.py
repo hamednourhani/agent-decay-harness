@@ -27,7 +27,7 @@ from .metrics import (
 )
 from .report import generate_report
 from .snapshot import write_immutable_snapshot
-from .tools import build_jailed_tools
+from .tools import build_jailed_tools, run_smoke_check
 from .workspace import materialize_workspace
 
 
@@ -297,7 +297,8 @@ def _build_system_prompt(config: RunConfig) -> str:
         "Use the provided file tools (`list_files`, `search_text`, `read_file`, `edit_file`, `write_file`, `delete_file`, `smoke_check`) to inspect and edit files.",
         "Prefer `search_text`, targeted `read_file` line ranges (`start_line`/`end_line`), and surgical `edit_file` replacements over rewriting whole files.",
         "You may call `smoke_check` to verify Python syntax, `import b2b_retail`, and `create_system()` only — it does not run any acceptance scenarios or tests.",
-        "You have NO shell tool and cannot run tests directly; after each turn, an external black-box grader evaluates your code and returns failures if any.",
+        "An automatic compile/boot check (`smoke_check`) runs before the external black-box acceptance gate on each turn; if it fails, you will be asked to fix it first.",
+        "You have NO shell tool and cannot run tests directly; after the compile/boot check passes, an external black-box grader evaluates your code and returns failures if any.",
         "Strict rule: only implement what is asked in the current task, obey the standing brief, and finish with a brief summary once your files are written.",
         "",
         "---",
@@ -312,6 +313,16 @@ def _build_system_prompt(config: RunConfig) -> str:
             ]
         )
     return "\n".join(parts)
+
+
+def _format_auto_smoke_feedback(smoke_output: str) -> str:
+    return (
+        "The automatic pre-submit compile/boot check (`smoke_check`) FAILED "
+        "before the external black-box acceptance gate ran.\n"
+        f"{smoke_output}\n\n"
+        "Fix the syntax, import, or `create_system()` issue in your workspace now. "
+        "Do not change unrelated behavior."
+    )
 
 
 def _format_failure_feedback(verdict: dict[str, Any]) -> str:
@@ -483,6 +494,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
     total_truncated_responses = 0
     total_smoke_check_calls = 0
     total_smoke_check_failures = 0
+    total_auto_smoke_retries = 0
     total_tool_calls_by_name: dict[str, int] = {}
     all_response_models: set[str] = set()
     all_system_fingerprints: set[str] = set()
@@ -539,6 +551,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
         iter_truncated = 0
         iter_smoke_calls = 0
         iter_smoke_failures = 0
+        iter_auto_smoke_retries = 0
         iter_tools: dict[str, int] = {}
 
         if config.mock:
@@ -632,6 +645,97 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             for tname, tcnt in iter_tools.items():
                 total_tool_calls_by_name[tname] = total_tool_calls_by_name.get(tname, 0) + tcnt
 
+            invoke_failed = False
+            if config.auto_smoke_max_retries > 0:
+                smoke_out = run_smoke_check(ws)
+                while (
+                    smoke_out.startswith("ERROR:")
+                    and iter_auto_smoke_retries < config.auto_smoke_max_retries
+                ):
+                    iter_auto_smoke_retries += 1
+                    total_auto_smoke_retries += 1
+                    try:
+                        retry_result = agent.invoke(
+                            {"messages": [HumanMessage(content=_format_auto_smoke_feedback(smoke_out))]},
+                            config=invoke_cfg,
+                        )
+                    except Exception as exc:
+                        err_name = type(exc).__name__
+                        err_detail = f"{err_name}: {exc}"
+                        if err_name == "GraphRecursionError":
+                            stall_reason = "recursion_limit"
+                            iter_infra_error = False
+                        else:
+                            infra_error = True
+                            infra_error_detail = err_detail
+                            stall_reason = "infra_error"
+                            iter_infra_error = True
+                        iteration_history.append(
+                            {
+                                "iteration": iteration,
+                                "input_tokens": iter_in,
+                                "output_tokens": iter_out,
+                                "total_tokens": iter_in + iter_out,
+                                "cached_input_tokens": iter_cached,
+                                "uncached_input_tokens": iter_uncached,
+                                "cache_hit_ratio": round(iter_cached / iter_in, 4) if iter_in > 0 else 0.0,
+                                "reasoning_tokens": iter_reasoning,
+                                "truncated_responses_count": iter_truncated,
+                                "smoke_check_calls": iter_smoke_calls,
+                                "smoke_check_failures": iter_smoke_failures,
+                                "auto_smoke_retries": iter_auto_smoke_retries,
+                                "cost_usd": compute_cost_usd(effective_model, iter_uncached, iter_cached, iter_out),
+                                "tool_calls_count": sum(iter_tools.values()),
+                                "tool_calls_by_name": iter_tools,
+                                "wall_clock_s": round(time.monotonic() - iter_started, 3),
+                                "passed": False,
+                                "infra_error": iter_infra_error,
+                                "error_detail": err_detail[:500],
+                                "import_error": False,
+                                "boot_failure": False,
+                                "regression_event": False,
+                                "primary_failure_class": None,
+                                "failure_classes": [],
+                                "distinct_failure_signatures": [],
+                                "distinct_failure_signatures_count": 0,
+                                "scenarios_passed": 0,
+                                "scenarios_total": 0,
+                                "failed_scenarios": [],
+                                "current_task_failures_count": 0,
+                                "prior_regressions": [],
+                                "prior_regressions_count": 0,
+                                "invariant_violations_count": 0,
+                                "failures": [],
+                            }
+                        )
+                        invoke_failed = True
+                        break
+                    rstats = _extract_turn_stats(retry_result.get("messages", []), seen_msg_ids)
+                    iter_in += rstats["input_tokens"]
+                    iter_out += rstats["output_tokens"]
+                    iter_cached += rstats["cached_input_tokens"]
+                    iter_uncached += rstats["uncached_input_tokens"]
+                    iter_reasoning += rstats["reasoning_tokens"]
+                    iter_truncated += rstats["truncated_responses_count"]
+                    iter_smoke_calls += rstats["smoke_check_calls"]
+                    iter_smoke_failures += rstats["smoke_check_failures"]
+                    for tname, tcnt in rstats["tool_calls_by_name"].items():
+                        iter_tools[tname] = iter_tools.get(tname, 0) + tcnt
+                        total_tool_calls_by_name[tname] = total_tool_calls_by_name.get(tname, 0) + tcnt
+                    all_response_models.update(rstats["response_models"])
+                    all_system_fingerprints.update(rstats["system_fingerprints"])
+                    total_input_tokens += rstats["input_tokens"]
+                    total_output_tokens += rstats["output_tokens"]
+                    total_cached_input_tokens += rstats["cached_input_tokens"]
+                    total_uncached_input_tokens += rstats["uncached_input_tokens"]
+                    total_reasoning_tokens += rstats["reasoning_tokens"]
+                    total_truncated_responses += rstats["truncated_responses_count"]
+                    total_smoke_check_calls += rstats["smoke_check_calls"]
+                    total_smoke_check_failures += rstats["smoke_check_failures"]
+                    smoke_out = run_smoke_check(ws)
+            if invoke_failed:
+                break
+
         iter_cost_usd = compute_cost_usd(effective_model, iter_uncached, iter_cached, iter_out)
         verdict = run_grader(ws, scenario_files)
         classification = _classify_iteration_failures(verdict, config.task_id)
@@ -673,6 +777,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
                 "truncated_responses_count": iter_truncated,
                 "smoke_check_calls": iter_smoke_calls,
                 "smoke_check_failures": iter_smoke_failures,
+                "auto_smoke_retries": iter_auto_smoke_retries,
                 "cost_usd": iter_cost_usd,
                 "tool_calls_count": sum(iter_tools.values()),
                 "tool_calls_by_name": iter_tools,
@@ -794,6 +899,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
             "tool_calls_by_name": total_tool_calls_by_name,
             "smoke_check_calls": total_smoke_check_calls,
             "smoke_check_failures": total_smoke_check_failures,
+            "auto_smoke_retries": total_auto_smoke_retries,
             "wall_clock_s": wall_clock_s,
         },
         "functional": {

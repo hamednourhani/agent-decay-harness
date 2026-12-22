@@ -1061,3 +1061,78 @@ def test_cost_usd_response_model_smoke_failures_and_log_locking(tmp_path: Path) 
     lines = log_path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 40
     assert {json.loads(line)["idx"] for line in lines} == set(range(40))
+
+
+def test_auto_smoke_check_retries_and_counts_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs_root = tmp_path / "runs"
+    ws_ref: list[Path] = []
+    calls = {"n": 0}
+
+    class _AutoSmokeAgent:
+        def invoke(self, payload, config=None):
+            calls["n"] += 1
+            ws = ws_ref[0]
+            if calls["n"] == 1:
+                pkg = ws / "b2b_retail"
+                pkg.mkdir(parents=True, exist_ok=True)
+                (pkg / "__init__.py").write_text(
+                    "def create_system():\n    raise TypeError('missing arg')\n",
+                    encoding="utf-8",
+                )
+                return {
+                    "messages": [
+                        AIMessage(
+                            content="initial write",
+                            id="ai-auto-1",
+                            usage_metadata={"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+                        )
+                    ]
+                }
+            # Auto-smoke retry turn fixes the boot crash and satisfies task_01
+            _write_mock_task_01(ws)
+            return {
+                "messages": [
+                    AIMessage(
+                        content="fixed boot",
+                        id="ai-auto-2",
+                        usage_metadata={"input_tokens": 150, "output_tokens": 30, "total_tokens": 180},
+                    )
+                ]
+            }
+
+    orig_materialize = materialize_workspace
+
+    def _capture_materialize(*args, **kwargs):
+        ws = orig_materialize(*args, **kwargs)
+        ws_ref.append(ws)
+        return ws
+
+    monkeypatch.setattr("harness.agent.materialize_workspace", _capture_materialize)
+    monkeypatch.setattr("harness.agent._build_llm", lambda cfg: object())
+    monkeypatch.setattr("harness.agent.create_react_agent", lambda *args, **kwargs: _AutoSmokeAgent())
+
+    cfg = RunConfig(
+        experiment_id="exp-auto-smoke-test",
+        suite_id="exp01-b2b-py",
+        path_id="path-a",
+        run_id="run-01",
+        task_id="task_01",
+        provider="deepseek",
+        model="deepseek-flash",
+        max_iters=3,
+        auto_smoke_max_retries=3,
+        runs_root=runs_root,
+        mock=False,
+    )
+    rec = run_task(cfg)
+    assert calls["n"] == 2
+    assert rec["functional"]["passed"] is True
+    assert rec["functional"]["boot_failure_iterations"] == 0
+    assert rec["cost"]["iterations"] == 1
+    assert rec["cost"]["auto_smoke_retries"] == 1
+    assert rec["cost"]["input_tokens"] == 250
+    assert rec["cost"]["output_tokens"] == 50
+    assert rec["cost"]["total_tokens"] == 300
+    assert rec["iteration_history"][0]["auto_smoke_retries"] == 1

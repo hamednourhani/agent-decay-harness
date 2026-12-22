@@ -160,6 +160,13 @@ def _summarize_group(recs: list[dict[str, Any]]) -> dict[str, Any]:
         else None
     )
 
+    has_auto_smoke = any("auto_smoke_retries" in r.get("cost", {}) for r in ordered)
+    auto_smoke_retries = (
+        sum(int(r.get("cost", {}).get("auto_smoke_retries", 0)) for r in ordered)
+        if has_auto_smoke
+        else None
+    )
+
     has_taxonomy = any("boot_failure_iterations" in r.get("functional", {}) for r in ordered)
     boot_failures = (
         sum(int(r.get("functional", {}).get("boot_failure_iterations", 0)) for r in ordered)
@@ -214,6 +221,8 @@ def _summarize_group(recs: list[dict[str, Any]]) -> dict[str, Any]:
         "has_smoke": has_smoke,
         "smoke_calls": smoke_calls,
         "smoke_failures": smoke_failures,
+        "has_auto_smoke": has_auto_smoke,
+        "auto_smoke_retries": auto_smoke_retries,
         "wall_s": wall_s,
         "total_tools": total_tools,
         "tool_totals": dict(sorted(tool_totals.items())),
@@ -531,6 +540,18 @@ def _generate_report_locked(
             ],
         )
     )
+    if any(s["has_auto_smoke"] for s in summaries):
+        lines.append(
+            _row(
+                "Auto pre-submit `smoke_check` retries",
+                [
+                    _format_num(s["auto_smoke_retries"])
+                    if s["has_auto_smoke"]
+                    else "— *(not logged)*"
+                    for s in summaries
+                ],
+            )
+        )
     lines.append(
         _row(
             "Wall-clock time",
