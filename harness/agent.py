@@ -432,6 +432,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
         "branch_name": config.branch_name,
         "thread_id": config.thread_id,
         "harness_commit": _get_harness_commit(config.harness_root),
+        "guide_file": config.guide_file.name if config.guide_file else None,
         "provider": "mock" if config.mock else config.provider,
         "model": "mock" if config.mock else config.model,
         "temperature": config.temperature,

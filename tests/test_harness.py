@@ -154,10 +154,12 @@ def test_mock_end_to_end_run_logs_all_pillars(tmp_path: Path) -> None:
         "fitness",
         "mttr",
         "harness_commit",
+        "guide_file",
         "provider",
         "iteration_history",
     ):
         assert key in parsed
+    assert parsed["guide_file"] is None
     assert len(parsed["iteration_history"]) == 1
     assert parsed["iteration_history"][0]["passed"] is True
     assert "fitness" in parsed["iteration_history"][0]
