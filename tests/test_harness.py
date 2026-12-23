@@ -679,6 +679,8 @@ def test_generate_report_mermaid_and_human_notes(tmp_path: Path) -> None:
     assert "### Artifacts & Snapshot Index" in text
     assert "https://github.com/hamednourhani/agent-decay-harness" in text
     assert "xychart-beta" in text
+    assert 'plotColorPalette: "#2563eb, #16a34a"' in text
+    assert "> **Legend:** 🔵 Blue = `path-a` · 🟢 Green = `path-b`" in text
     assert "unknown (pre-harness_dirty log)" in text
     assert "— *(not logged)*" in text
     assert "bad_qty" in text

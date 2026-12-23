@@ -87,6 +87,23 @@ def _short_task_label(task_id: str) -> str:
     return f"T{int(m.group(1)):02d}" if m else task_id
 
 
+_CHART_PALETTE: tuple[tuple[str, str, str], ...] = (
+    ("#2563eb", "🔵", "Blue"),
+    ("#16a34a", "🟢", "Green"),
+    ("#ea580c", "🟠", "Orange"),
+    ("#9333ea", "🟣", "Purple"),
+    ("#dc2626", "🔴", "Red"),
+)
+
+
+def _format_legend(labels: list[str]) -> str:
+    parts = []
+    for i, lbl in enumerate(labels):
+        _hex, emoji, name = _CHART_PALETTE[i % len(_CHART_PALETTE)]
+        parts.append(f"{emoji} {name} = `{lbl}`")
+    return " · ".join(parts)
+
+
 def _build_mermaid_chart(
     title: str,
     y_label: str,
@@ -100,8 +117,16 @@ def _build_mermaid_chart(
     y_max = max(all_vals) if all_vals else 1
     if y_max <= 0:
         y_max = 1
+    palette = ", ".join(_CHART_PALETTE[i % len(_CHART_PALETTE)][0] for i in range(len(series)))
+    legend_text = _format_legend([lbl for lbl, _ in series])
     lines = [
         "```mermaid",
+        "---",
+        "config:",
+        "  themeVariables:",
+        "    xyChart:",
+        f'      plotColorPalette: "{palette}"',
+        "---",
         "xychart-beta",
         f'    title "{title}"',
         f"    x-axis [{x_labels}]",
@@ -111,6 +136,8 @@ def _build_mermaid_chart(
         formatted = ", ".join(str(round(v, 2) if isinstance(v, float) else int(v)) for v in vals)
         lines.append(f"    line [{formatted}]")
     lines.append("```")
+    lines.append("")
+    lines.append(f"> **Legend:** {legend_text}")
     return lines
 
 
@@ -437,13 +464,13 @@ def _generate_report_locked(
                 (lbl, [int(tmap[t].get("cost", {}).get("iterations", 0)) if t in tmap else 0 for t in all_tasks])
             )
 
-        legend = ", ".join(f"line {i + 1}: `{lbl}`" for i, lbl in enumerate(labels))
+        legend = _format_legend(labels)
         lines.extend(
             [
                 "",
                 "## Visual Charts",
                 "",
-                f"*Series order ({legend}).*",
+                f"> **Legend:** {legend}",
                 "",
                 "### Total Tokens per Task",
                 "",
