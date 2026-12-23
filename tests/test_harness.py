@@ -30,7 +30,7 @@ from harness.metrics import (
 from harness.report import HUMAN_NOTES_END, HUMAN_NOTES_START, generate_report
 from harness.snapshot import write_immutable_snapshot
 from harness.tools import build_jailed_tools
-from harness.workspace import materialize_workspace
+from harness.workspace import export_code_snapshot, materialize_workspace
 
 
 def _tool_map(ws: Path) -> dict:
@@ -142,7 +142,7 @@ def test_mock_end_to_end_run_logs_all_pillars(tmp_path: Path) -> None:
     assert record["functional"]["passed"] is True
     assert record["cost"]["iterations"] == 1
     assert record["suite_id"] == "exp01-b2b-py"
-    assert record["branch_name"] == "exp01-b2b-py-mock/path-b/run-01"
+    assert record["branch_name"] == "main"
     assert record["structural"]["churn_added"] > 0
     assert record["structural"]["max_cc"] >= 1
     assert not any(
@@ -155,7 +155,9 @@ def test_mock_end_to_end_run_logs_all_pillars(tmp_path: Path) -> None:
         text=True,
         check=True,
     ).stdout.strip()
-    assert branch == "exp01-b2b-py-mock/path-b/run-01"
+    assert branch == "main"
+    assert (cfg.code_export_dir / "b2b_retail" / "__init__.py").exists()
+    assert not (cfg.code_export_dir / ".git").exists()
     assert cfg.run_log_path == tmp_path / "runs" / "experiments" / "exp01-b2b-py-mock" / "run-log.jsonl"
     assert cfg.run_log_path.exists()
     lines = cfg.run_log_path.read_text(encoding="utf-8").splitlines()
@@ -1256,3 +1258,80 @@ def test_grader_repeat_macro_and_max_duration_ms(tmp_path: Path) -> None:
     assert v_slow["passed"] is False
     assert v_slow["failures"][0]["step_index"] == -2
     assert v_slow["failures"][0]["expected"] == "<= 10ms"
+
+
+def test_snapshot_includes_prior_task_prompts(tmp_path: Path) -> None:
+    cfg = RunConfig(
+        experiment_id="exp-prior-snap",
+        suite_id="exp01-b2b-py",
+        path_id="path-a",
+        run_id="run-01",
+        task_id="task_03",
+        prior_task_ids=("task_01", "task_02"),
+        runs_root=tmp_path / "runs",
+        mock=True,
+    )
+    snap = write_immutable_snapshot(cfg, "abc1234", False)
+    for tid in ("task_01", "task_02", "task_03"):
+        assert (snap / "tasks" / f"{tid}.md").exists()
+        assert (snap / "scenarios" / f"{tid}.json").exists()
+
+
+def test_export_code_snapshot_excludes_git_and_bytecode_and_removes_stale(tmp_path: Path) -> None:
+    ws = materialize_workspace(tmp_path / "src_ws", branch_name="main")
+    pkg = ws / "b2b_retail"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+    (pkg / "__pycache__").mkdir()
+    (pkg / "__pycache__" / "mod.cpython-313.pyc").write_bytes(b"pyc")
+    (pkg / "old.py").write_text("OLD = 1\n", encoding="utf-8")
+    (ws / ".pytest_cache").mkdir()
+    (ws / ".pytest_cache" / "README.md").write_text("cache\n", encoding="utf-8")
+
+    dest = tmp_path / "runs" / "experiments" / "exp-x" / "code" / "path-a" / "run-01"
+    export_code_snapshot(ws, dest)
+
+    assert (dest / "b2b_retail" / "__init__.py").exists()
+    assert (dest / "b2b_retail" / "old.py").exists()
+    assert not (dest / ".git").exists()
+    assert not (dest / "b2b_retail" / "__pycache__").exists()
+    assert not (dest / ".pytest_cache").exists()
+    assert not list(dest.rglob("*.pyc"))
+
+    # Remove old.py from workspace and re-export; stale file must disappear.
+    (pkg / "old.py").unlink()
+    export_code_snapshot(ws, dest)
+    assert not (dest / "b2b_retail" / "old.py").exists()
+    assert (dest / "b2b_retail" / "__init__.py").exists()
+
+
+def test_generate_report_lists_code_links_not_run_branches(tmp_path: Path) -> None:
+    exp_dir = tmp_path / "runs" / "experiments" / "exp-code-links"
+    (exp_dir / "code" / "path-a" / "run-01").mkdir(parents=True)
+    (exp_dir / "code" / "path-b" / "run-01").mkdir(parents=True)
+    rec = {
+        "experiment_id": "exp-code-links",
+        "suite_id": "exp01-b2b-py",
+        "path_id": "path-a",
+        "run_id": "run-01",
+        "task_id": "task_01",
+        "branch_name": "legacy/branch/name",
+        "harness_commit": "abc1234",
+        "harness_dirty": False,
+        "provider": "mock",
+        "model": "mock",
+        "temperature": 0.0,
+        "cost": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15, "iterations": 1, "failed_iterations": 0, "total_tool_calls": 1, "tool_calls_by_name": {"write_file": 1}, "wall_clock_s": 0.1},
+        "functional": {"passed": True, "first_try_pass": True, "total_failed_scenario_runs": 0, "total_prior_regression_runs": 0, "invariant_violations_count": 0},
+        "structural": {"files_count": 1, "loc_total": 10, "max_file_loc": 10, "largest_file": "a.py", "max_function_loc": 5, "avg_cc": 1.0, "max_cc": 1, "functions_over_cc_10": 0, "mi_avg": 80.0, "mi_min": 80.0, "duplicate_blocks_count": 0, "duplicated_lines_ratio": 0.0, "cross_module_private_accesses": 0, "import_cycles_count": 0},
+        "fitness": {"fitness_passed_count": 7, "fitness_failed_count": 0, "layers_present": [], "hexagonal_conformance": False, "layer_violations_count": 0},
+        "iteration_history": [{"iteration": 1, "passed": True, "scenarios_passed": 1, "scenarios_total": 1}],
+    }
+    (exp_dir / "run-log.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+
+    out = generate_report(tmp_path / "runs", "exp-code-links")
+    text = out.read_text(encoding="utf-8")
+    assert "**Generated code:**" in text
+    assert "[`path-a/run-01`](code/path-a/run-01/)" in text
+    assert "[`path-b/run-01`](code/path-b/run-01/)" in text
+    assert "**Run branches:**" not in text

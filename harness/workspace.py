@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
 
 _DEFAULT_GITIGNORE = "__pycache__/\n*.pyc\n*.pyo\n.pytest_cache/\n"
+_EXPORT_IGNORE_PATTERNS = (".git", "__pycache__", ".pytest_cache", "*.pyc", "*.pyo")
 
 
 def _run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -57,3 +59,21 @@ def materialize_workspace(
     _run_git(workspace_dir, "commit", "-m", "chore: seed")
 
     return workspace_dir
+
+
+def export_code_snapshot(workspace_dir: Path, dest_dir: Path) -> Path:
+    """Mirror workspace files into dest_dir without .git or bytecode artifacts."""
+    src = workspace_dir.resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"workspace_dir does not exist: {workspace_dir}")
+    dest = dest_dir.resolve()
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        src,
+        dest,
+        symlinks=True,
+        ignore=shutil.ignore_patterns(*_EXPORT_IGNORE_PATTERNS),
+    )
+    return dest

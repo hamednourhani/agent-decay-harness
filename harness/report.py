@@ -333,7 +333,13 @@ def _generate_report_locked(
         dirty_str = "unknown (pre-harness_dirty log)"
     else:
         dirty_str = ", ".join(str(v) for v in sorted({bool(x) for x in dirty_vals}))
-    branches = sorted({str(r.get("branch_name", "")) for r in records if r.get("branch_name")})
+    code_root = report_path.parent / "code"
+    code_links: list[str] = []
+    if code_root.exists():
+        for path_dir in sorted(p for p in code_root.iterdir() if p.is_dir()):
+            for run_dir in sorted(r for r in path_dir.iterdir() if r.is_dir()):
+                rel = f"code/{path_dir.name}/{run_dir.name}/"
+                code_links.append(f"[`{path_dir.name}/{run_dir.name}`]({rel})")
 
     lines.extend(
         [
@@ -353,8 +359,8 @@ def _generate_report_locked(
             ),
         ]
     )
-    if branches:
-        lines.append(f"- **Run branches:** {', '.join(f'`{b}`' for b in branches)}")
+    if code_links:
+        lines.append(f"- **Generated code:** {', '.join(code_links)}")
 
     # Group records by (path_id, run_id)
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)

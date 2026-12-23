@@ -28,7 +28,7 @@ from .metrics import (
 from .report import generate_report
 from .snapshot import write_immutable_snapshot
 from .tools import build_jailed_tools, run_smoke_check
-from .workspace import materialize_workspace
+from .workspace import export_code_snapshot, materialize_workspace
 
 
 def _get_harness_git_state(harness_root: Path) -> tuple[str, bool]:
@@ -477,7 +477,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
 
     ws = materialize_workspace(
         config.workspace_dir,
-        branch_name=config.branch_name,
+        branch_name="main",
         fork_from=config.fork_from,
     )
     scenario_files = config.scenario_paths()
@@ -860,6 +860,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
     )
     wall_clock_s = round(time.monotonic() - started, 3)
     churn = commit_task_changes(ws, config.task_id)
+    export_code_snapshot(ws, config.code_export_dir)
     structural = compute_structural_metrics(ws)
     fitness = compute_fitness_metrics(structural, fitness_config=fitness_cfg)
 
@@ -870,7 +871,7 @@ def run_task(config: RunConfig) -> dict[str, Any]:
         "path_id": config.path_id,
         "run_id": config.run_id,
         "task_id": config.task_id,
-        "branch_name": config.branch_name,
+        "branch_name": "main",
         "thread_id": config.thread_id,
         "harness_commit": harness_commit,
         "harness_dirty": harness_dirty,

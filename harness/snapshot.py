@@ -77,11 +77,9 @@ def write_immutable_snapshot(
     if config.guide_file is not None:
         _write_or_verify(snap_dir / "guides" / config.guide_file.name, config.guide_file.read_bytes())
 
-    # Current task prompt and cumulative scenarios
-    _write_or_verify(
-        snap_dir / "tasks" / config.task_prompt_path.name,
-        config.task_prompt_path.read_bytes(),
-    )
+    # Prior + current task prompts and cumulative scenarios
+    for task_path in config.task_prompt_paths():
+        _write_or_verify(snap_dir / "tasks" / task_path.name, task_path.read_bytes())
     for sc_path in config.scenario_paths():
         _write_or_verify(snap_dir / "scenarios" / sc_path.name, sc_path.read_bytes())
 

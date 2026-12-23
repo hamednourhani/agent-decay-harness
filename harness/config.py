@@ -78,6 +78,10 @@ class RunConfig:
         return self.runs_root / ".workspaces" / self.experiment_id / self.path_id / self.run_id
 
     @property
+    def code_export_dir(self) -> Path:
+        return self.runs_root / "experiments" / self.experiment_id / "code" / self.path_id / self.run_id
+
+    @property
     def run_log_path(self) -> Path:
         return self.runs_root / "experiments" / self.experiment_id / "run-log.jsonl"
 
@@ -104,6 +108,10 @@ class RunConfig:
     @property
     def task_prompt_path(self) -> Path:
         return self.suite_dir / "tasks" / f"{self.task_id}.md"
+
+    def task_prompt_paths(self) -> list[Path]:
+        ids = [*self.prior_task_ids, self.task_id]
+        return [self.suite_dir / "tasks" / f"{tid}.md" for tid in ids]
 
     def scenario_paths(self) -> list[Path]:
         ids = [*self.prior_task_ids, self.task_id]
