@@ -24,7 +24,7 @@ _DEFAULT_HUMAN_NOTES = """### What This Experiment Is & How We Ran It
 | `path-b` (`run-01`) | *Describe baseline / control* | `T01–TXX` | *Files / LOC* | [`code/path-b/run-01/`](code/path-b/run-01/) |
 
 ### Thesis & Scope Alignment
-- **Broader thesis:** *Summarize the wider claim being tested.*
+- **Broader thesis ([*The game didn't change, new players joined*](https://hamednourhani.de/daily/2026/12/20-the-game-didnt-change-new-players-joined/)):** *Summarize the specific claim from the essay being tested here.*
 - **Narrowed scope here:** *State simplifications made for cost/runtime tractability.*
 - **Signals measured vs. deferred:** *List which thesis signals appear below and which remain future work.*
 
