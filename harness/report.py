@@ -14,10 +14,35 @@ from .config import DEFAULT_RUNS_ROOT
 
 HUMAN_NOTES_START = "<!-- HUMAN_NOTES_START -->"
 HUMAN_NOTES_END = "<!-- HUMAN_NOTES_END -->"
-_DEFAULT_HUMAN_NOTES = (
-    "*Add manual observations, triage notes, or interpretation here. "
-    "This block is preserved when the report is regenerated.*"
-)
+_DEFAULT_HUMAN_NOTES = """### What This Experiment Is & How We Ran It
+*Describe the domain, task range, model, and key protocol choices (cold vs. warm start, blind delivery, black-box gate). Link to the runner repo: [`agent-decay-harness`](https://github.com/hamednourhani/agent-decay-harness).*
+
+### Paths Compared
+| Path | Treatment | Tasks | Final Size | Exported Code |
+| --- | --- | --- | --- | --- |
+| `path-a` (`run-01`) | *Describe guide / treatment* | `T01–TXX` | *Files / LOC* | [`code/path-a/run-01/`](code/path-a/run-01/) |
+| `path-b` (`run-01`) | *Describe baseline / control* | `T01–TXX` | *Files / LOC* | [`code/path-b/run-01/`](code/path-b/run-01/) |
+
+### Thesis & Scope Alignment
+- **Broader thesis:** *Summarize the wider claim being tested.*
+- **Narrowed scope here:** *State simplifications made for cost/runtime tractability.*
+- **Signals measured vs. deferred:** *List which thesis signals appear below and which remain future work.*
+
+### Findings & Supporting Evidence
+*Lead with the honest headline result (including nulls, negatives, and stalls), explain the mechanisms behind the curves, and cite the Mermaid charts and tables below.*
+
+### Provenance & Deviations
+*Record harness commit(s), token caps, forks/extensions, and any stalled or discarded runs (link sidecar JSONL files if present).*
+
+### Artifacts & Snapshot Index
+- **Shared brief & guides:** [`snapshot/standing_brief.md`](snapshot/standing_brief.md) · [`snapshot/guides/`](snapshot/guides/)
+- **Task prompts & scenarios:** [`snapshot/tasks/`](snapshot/tasks/) · [`snapshot/scenarios/`](snapshot/scenarios/)
+- **Config & fitness:** [`snapshot/config.json`](snapshot/config.json) · [`snapshot/fitness.json`](snapshot/fitness.json)
+- **Raw telemetry:** [`run-log.jsonl`](run-log.jsonl)
+- **Final generated code:** [`code/`](code/)
+- **Runner repository:** [`agent-decay-harness`](https://github.com/hamednourhani/agent-decay-harness)
+
+*(Edit inside `HUMAN_NOTES_START` / `HUMAN_NOTES_END` — this block is preserved when the report is regenerated.)*"""
 
 
 def _task_sort_key(task_id: str) -> tuple[int, str]:

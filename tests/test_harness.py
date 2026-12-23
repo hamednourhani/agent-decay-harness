@@ -671,6 +671,13 @@ def test_generate_report_mermaid_and_human_notes(tmp_path: Path) -> None:
 
     out = generate_report(tmp_path / "runs", "exp-report-test")
     text = out.read_text(encoding="utf-8")
+    assert "### What This Experiment Is & How We Ran It" in text
+    assert "### Paths Compared" in text
+    assert "### Thesis & Scope Alignment" in text
+    assert "### Findings & Supporting Evidence" in text
+    assert "### Provenance & Deviations" in text
+    assert "### Artifacts & Snapshot Index" in text
+    assert "https://github.com/hamednourhani/agent-decay-harness" in text
     assert "xychart-beta" in text
     assert "unknown (pre-harness_dirty log)" in text
     assert "— *(not logged)*" in text
