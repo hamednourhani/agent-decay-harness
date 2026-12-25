@@ -1,5 +1,11 @@
 # `agent-decay-harness`
 
+> [!NOTE]
+> **Deprecated and frozen.** This repository is the original one-off runner for `exp01-b2b-py` and is kept untouched so earlier posts and numbers stay reproducible. For new work, use:
+> - [`agenttrial`](https://github.com/hamednourhani/agenttrial) - the reusable experiment runner
+> - [`agenttrial-suites`](https://github.com/hamednourhani/agenttrial-suites) - standalone benchmark suites (including `codebase-decay-b2b-retail-py`)
+> - [`agenttrial-runs`](https://github.com/hamednourhani/agenttrial-runs) - published runs and outputs for new experiments
+
 Reusable experiment harness for evaluating AI coding agents under **strict workspace isolation**, **blind sequential task delivery**, and **external black-box acceptance gating**.
 
 ## Repository Layout
